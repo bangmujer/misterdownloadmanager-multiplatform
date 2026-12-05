@@ -1,3 +1,5 @@
+<img src="linux/app_icon.png" width="128" alt="Mister Download Manager">
+
 # Mister Download Manager — Multiplatform
 
 Port multiplatform (Android, Windows, Linux) dari [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios) (Swift/SwiftUI), ditulis ulang di Flutter — satu codebase, tiga platform. Browser + downloader + riwayat unduhan. iOS dan macOS tidak dibangun di repo ini — sudah ada aplikasi Swift-nya sendiri di [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios).
@@ -22,6 +24,8 @@ Setiap push hijau ke `main` menerbitkan file yang sama di release `latest`:
 
 ```text
 https://github.com/bangmujer/misterdownloadmanager-multiplatform/releases/download/latest/MisterDownloadManager.apk
+https://github.com/bangmujer/misterdownloadmanager-multiplatform/releases/download/latest/MisterDownloadManager-Windows-Setup.exe
+https://github.com/bangmujer/misterdownloadmanager-multiplatform/releases/download/latest/MisterDownloadManager-linux.deb
 ```
 
 ## Fitur v0.1.0
