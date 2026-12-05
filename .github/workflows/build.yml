@@ -55,7 +55,10 @@ jobs:
       - uses: actions/checkout@v4
       - run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libsecret-1-dev libasound2-dev
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libsecret-1-dev libasound2-dev libpulse-dev libmpv-dev libepoxy-dev
+          # libmpv-dev + libepoxy-dev: media_kit_video plugin CMake butuh
+          # pkg-config mpv/epoxy saat compile (runtime libmpv dibundel oleh
+          # media_kit_libs_video); tanpa ini build Linux gagal di CMake.
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.47.7"
@@ -79,6 +82,7 @@ jobs:
           Priority: optional
           Architecture: amd64
           Maintainer: Bang Mujer <bangmujer@users.noreply.github.com>
+          Depends: libgtk-3-0, libsecret-1-0, libmpv2
           Description: Mister Download Manager — multiplatform port
            Browser + downloader (YouTube, MEGA, Terabox, sosial via
            Cobalt, cloud, short-link resolver) + riwayat unduhan.
