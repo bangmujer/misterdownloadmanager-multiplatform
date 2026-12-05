@@ -1,7 +1,8 @@
 /// Port skrip lift + guard MDM iOS (bottomBarLiftScript) ke WebView Flutter.
 ///
 /// Sumber: `Sources/Browser/Browser.swift` (main, head 393788d — v1.1.11),
-/// diverifikasi langsung dari source 2026-12-05.
+/// diverifikasi langsung dari source 2026-12-05; `collapseEmptyGaps`
+/// diverifikasi dari tag v1.1.14 (Browser.swift 11.203 baris).
 ///
 /// Yang di-port persis (logika sama, nama fungsi sama):
 /// - `isDockedSheet` (v1.1.11) — dialog yang nempel di bawah viewport
@@ -20,6 +21,11 @@
 ///   player (tag/class/id berisi video/player, tautan surl=, teks
 ///   berekstensi video), wadah berisi teks > 500 karakter atau
 ///   postingan asli (guard Terabox + Reddit).
+/// - `collapseEmptyGaps` (v1.1.14) — wadah tinggi yang benar-benar
+///   kosong (tanpa teks terlihat, tanpa media/kontrol/tautan) dilipat
+///   setelah terlihat kosong 2 sweep berturut-turut (interval 1 detik),
+///   supaya footer naik (mis. COMPANY di MediaFire); root aplikasi,
+///   wadah video/player, dan elemen berisi konten tidak pernah dilipat.
 /// - `padDrawer` (px + 24) + `restoreDrawerPad`.
 ///
 /// Yang disederhanakan (perbedaan platform, dicatat jujur):
@@ -297,6 +303,47 @@ function scheduleScan(){
   scheduled = true;
   requestAnimationFrame(function(){ scheduled = false; scan(); });
 }
+// Lipat ruang kosong (v1.1.14, semua web): wadah tinggi yang
+// benar-benar kosong (tanpa teks terlihat, tanpa media/kontrol/
+// tautan) menahan tinggi halaman - biasanya slot iklan yang
+// gagal muat - sehingga footer (mis. COMPANY di MediaFire)
+// terdorong jauh ke bawah. Dilipat hanya setelah terlihat
+// kosong 2 sweep berturut-turut (konten telat ~1 detik aman).
+function collapseEmptyGaps(){
+  try {
+    var els = document.querySelectorAll('div, section, article, aside');
+    for(var i=0; i<els.length; i++){
+      var el = els[i];
+      if(!el.isConnected || el.style.display === 'none') continue;
+      var tag = (el.tagName || '').toUpperCase();
+      if(tag === 'MAIN' || tag === 'HEADER' || tag === 'NAV' || tag === 'FOOTER') continue;
+      var eid = (el.id || '').toLowerCase();
+      if(eid === 'app' || eid === 'root' || eid === '__next' || eid === '__nuxt' || eid === 'main') continue;
+      if((el.id || '').indexOf('mdm-') === 0) continue;
+      try {
+        var par = el.parentElement;
+        if(par){ var pid = (par.id || '').toLowerCase(); if(pid === 'app' || pid === 'root' || pid === '__next' || pid === '__nuxt' || pid === 'main') continue; }
+      } catch(eP){}
+      var r = el.getBoundingClientRect();
+      if(r.height < 200 || r.width < 200) continue;
+      var t = textOf(el).trim();
+      if(t.length > 0) continue;
+      if(el.querySelector('img, video, iframe, input, button, select, textarea, a[href], canvas')) continue;
+      var ecn = (typeof el.className === 'string' ? el.className : '').toLowerCase();
+      if(ecn.indexOf('video') >= 0 || ecn.indexOf('player') >= 0) continue;
+      var svgs = el.querySelectorAll('svg');
+      var bigSvg = false;
+      for(var s=0; s<svgs.length; s++){ try { if(svgs[s].getBoundingClientRect().height > 50){ bigSvg = true; break; } } catch(eS){} }
+      if(bigSvg) continue;
+      if(el.getAttribute('data-mdm-empty') === '1'){
+        el.style.display = 'none';
+        el.removeAttribute('data-mdm-empty');
+      } else {
+        el.setAttribute('data-mdm-empty', '1');
+      }
+    }
+  } catch(e){}
+}
 var observer = new MutationObserver(function(){ scheduleScan(); });
 observer.observe(document.documentElement, {
   childList:true, subtree:true,
@@ -310,6 +357,8 @@ window.__mdmLiftHide = function(sel){
   } catch(e){ return false; }
 };
 scan();
+collapseEmptyGaps();
+setInterval(collapseEmptyGaps, 1000);
 })();
 ''';
 
