@@ -35,7 +35,7 @@ add_definitions(-DUNICODE -D_UNICODE)
 # hard error (STL1011) — webview_windows 0.4.0 still uses it via WIL/C++/WinRT
 # with /await. Silence the deprecation until the plugin migrates to C++20
 # <coroutine>; applies to plugin targets added below (generated_plugins.cmake).
-add_compile_definitions(__SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+add_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
 
 # Compilation settings that should be applied to most targets.
 #
