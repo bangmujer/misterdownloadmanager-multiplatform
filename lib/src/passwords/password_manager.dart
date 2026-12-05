@@ -65,13 +65,34 @@ class PasswordStore {
 
 /// Buat kata sandi acak 16 karakter (huruf + angka + simbol).
 String generatePassword({int length = 16}) {
-  const chars =
-      'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#\$%^&*';
+  const lower = 'abcdefghijklmnopqrstuvwxyz';
+  const upper = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const digits = '0123456789';
+  const symbols = r'!@#$%^&*';
+  const all = lower + upper + digits + symbols;
   final rnd = Random.secure();
-  return List.generate(
-    length,
-    (_) => chars[rnd.nextInt(chars.length)],
-  ).join();
+  // Jamin tiap kelas muncul minimal sekali. Sebelumnya tiap karakter
+  // dipilih acak murni dari gabungan — kata sandi 16 karakter bisa
+  // tidak mengandung satu pun digit (peluang ~8%), dan tes "mixed
+  // chars" gagal sesekali di CI (run #66). Posisi karakter jaminan
+  // diacak supaya tidak selalu di depan.
+  final chars = <String>[
+    lower[rnd.nextInt(lower.length)],
+    upper[rnd.nextInt(upper.length)],
+    digits[rnd.nextInt(digits.length)],
+    symbols[rnd.nextInt(symbols.length)],
+  ];
+  final n = length < chars.length ? chars.length : length;
+  for (var i = chars.length; i < n; i++) {
+    chars.add(all[rnd.nextInt(all.length)]);
+  }
+  for (var i = chars.length - 1; i > 0; i--) {
+    final j = rnd.nextInt(i + 1);
+    final tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+  return chars.join();
 }
 
 /// Script isi-otomatis untuk halaman web: isi kolom kata sandi +
