@@ -30,83 +30,6 @@ jobs:
           name: mdm-apk
           path: build/app/outputs/flutter-apk/app-release.apk
 
-  build-ipa:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: "3.47.7"
-          channel: stable
-      - run: flutter pub get
-      - run: flutter analyze --no-fatal-infos
-      - run: flutter build ipa --release --no-codesign
-      - run: |
-          mkdir -p Payload
-          cp -r build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app Payload/
-          zip -r MisterDownloadManager.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mdm-ipa
-          path: MisterDownloadManager.ipa
-
-  build-macos-arm64:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: "3.47.7"
-          channel: stable
-      - run: flutter pub get
-      - run: flutter analyze --no-fatal-infos
-      - run: flutter build macos --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mdm-macos-arm64
-          path: build/macos/Build/Products/Release/misterdownloadmanager.app
-
-  build-macos-intel:
-    runs-on: macos-15-intel
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: "3.47.7"
-          channel: stable
-      - run: flutter pub get
-      - run: flutter analyze --no-fatal-infos
-      - run: flutter build macos --release
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mdm-macos-intel
-          path: build/macos/Build/Products/Release/misterdownloadmanager.app
-
-  build-macos-universal:
-    needs: [build-macos-arm64, build-macos-intel]
-    runs-on: macos-15
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: mdm-macos-arm64
-          path: mac-arm64
-      - uses: actions/download-artifact@v4
-        with:
-          name: mdm-macos-intel
-          path: mac-intel
-      - run: |
-          cp -R mac-arm64 MisterDownloadManager.app
-          for bin in Contents/MacOS/misterdownloadmanager Contents/Frameworks/App.framework/App Contents/Frameworks/Flutter.framework/Flutter; do
-            lipo -create -output "MisterDownloadManager.app/$bin" "mac-arm64/$bin" "mac-intel/$bin"
-            lipo -info "MisterDownloadManager.app/$bin"
-          done
-          hdiutil create -volname MisterDownloadManager -srcfolder MisterDownloadManager.app -ov -format UDZO MisterDownloadManager-macos.dmg
-          ls -lh MisterDownloadManager-macos.dmg
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mdm-macos
-          path: MisterDownloadManager-macos.dmg
-
   build-windows:
     runs-on: windows-latest
     steps:
@@ -166,7 +89,7 @@ jobs:
           path: MisterDownloadManager-linux.deb
 
   publish:
-    needs: [build-apk, build-ipa, build-macos-universal, build-windows, build-linux]
+        needs: [build-apk, build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -179,14 +102,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: mdm-apk
-          path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: mdm-ipa
-          path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: mdm-macos
           path: dist
       - uses: actions/download-artifact@v4
         with:
@@ -204,19 +119,15 @@ jobs:
           tag_name: v${{ steps.version.outputs.version }}
           name: "Mister Download Manager v${{ steps.version.outputs.version }}"
           body: |
-            Mister Download Manager v${{ steps.version.outputs.version }} — multiplatform (Android, Linux, Windows, iOS, macOS).
+            Mister Download Manager v${{ steps.version.outputs.version }} — multiplatform (Android, Windows, Linux).
 
             Aplikasi hasil runner:
             - Android: MisterDownloadManager.apk
-            - iOS: MisterDownloadManager.ipa
-            - macOS (Universal): MisterDownloadManager-macos.dmg
             - Windows: MisterDownloadManager-Windows-Setup.exe
             - Linux: MisterDownloadManager-linux.deb
           generate_release_notes: true
           files: |
             dist/MisterDownloadManager.apk
-            dist/MisterDownloadManager.ipa
-            dist/MisterDownloadManager-macos.dmg
             dist/MisterDownloadManager-Windows-Setup.exe
             dist/MisterDownloadManager-linux.deb
       - uses: softprops/action-gh-release@v2
@@ -227,7 +138,5 @@ jobs:
             Rilis terbaru (v${{ steps.version.outputs.version }}). Lihat rilis berversi v${{ steps.version.outputs.version }} untuk daftar aplikasi + catatan perbaikan.
           files: |
             dist/MisterDownloadManager.apk
-            dist/MisterDownloadManager.ipa
-            dist/MisterDownloadManager-macos.dmg
             dist/MisterDownloadManager-Windows-Setup.exe
             dist/MisterDownloadManager-linux.deb
