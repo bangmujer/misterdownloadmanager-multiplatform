@@ -71,7 +71,11 @@ class TeraboxClient {
   /// Resolve a share link into downloadable files with direct links.
   /// Mirrors the flow proven in MDM: WAP page (jsToken) ->
   /// shorturlinfo -> share/download -> dlink -> HEAD -> final URL.
-  Future<List<TeraboxFile>> listFiles(Uri shareUri) async {
+  /// [dirFsId] > 0 membuka subfolder (root=0&dir=<fs_id>).
+  Future<List<TeraboxFile>> listFiles(
+    Uri shareUri, {
+    int dirFsId = 0,
+  }) async {
     final surl = _surlFrom(shareUri);
     if (surl.isEmpty) throw Exception('Tidak bisa membaca kode share.');
     final apiHost = _apiHost(shareUri.host.toLowerCase());
@@ -91,12 +95,12 @@ class TeraboxClient {
       if (m != null) jsToken = m.group(1)!;
     }
 
-    // 2. shorturlinfo: root file list of the share.
+    // 2. shorturlinfo: root file list of the share (atau isi subfolder).
     final info = await _dio.get(
       base +
           '/api/shorturlinfo?app_id=250528&shorturl=' +
           Uri.encodeComponent(surl) +
-          '&root=1' +
+          (dirFsId == 0 ? '&root=1' : '&root=0&dir=$dirFsId') +
           (jsToken.isNotEmpty
               ? '&jsToken=' + Uri.encodeComponent(jsToken)
               : ''),
