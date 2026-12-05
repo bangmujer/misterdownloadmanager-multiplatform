@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../core/download_engine.dart';
 import '../media/media_service.dart';
+import 'file_sharing.dart';
 
 /// File Saya — manajer file folder unduhan: telusuri folder, cari,
 /// urutkan, putar media, bagikan, hapus. Buka dengan aplikasi sistem
@@ -171,6 +172,15 @@ class _MyFilesViewState extends State<MyFilesView> {
                   ),
                   PopupMenuItem(value: _Sort.size, child: Text('Ukuran')),
                 ],
+              ),
+              IconButton(
+                icon: const Icon(Icons.wifi),
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const FileSharingView(),
+                  ),
+                ),
+                tooltip: 'Bagikan via WiFi',
               ),
               IconButton(
                 icon: const Icon(Icons.refresh),
