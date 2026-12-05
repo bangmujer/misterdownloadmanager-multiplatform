@@ -4,7 +4,7 @@ import 'package:misterdownloadmanager/src/core/platform_detect.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  testWidgets('MDM home renders with four tabs', (WidgetTester tester) async {
+  testWidgets('MDM home renders with six tabs', (WidgetTester tester) async {
     // HomePage memuat SharedPreferences di initState; di test harus
     // di-mock supaya tidak MissingPluginException. IndexedStack
     // me-mount semua tab sekaligus, jadi mock ini wajib.
@@ -15,6 +15,8 @@ void main() {
     expect(find.text('Browser'), findsOneWidget);
     expect(find.text('Unduh'), findsOneWidget);
     expect(find.text('Riwayat'), findsOneWidget);
+    expect(find.text('Musik'), findsOneWidget);
+    expect(find.text('AI'), findsOneWidget);
     expect(find.text('Tools'), findsOneWidget);
   });
 
