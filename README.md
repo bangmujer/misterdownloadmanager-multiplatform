@@ -1,4 +1,6 @@
-<img src="assets/logo.png" width="128" alt="Mister Download Manager">
+<p align="center">
+  <img src="assets/logo.png" width="128" alt="Mister Download Manager">
+</p>
 
 # Mister Download Manager — Multiplatform
 
