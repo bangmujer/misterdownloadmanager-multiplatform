@@ -1,8 +1,10 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 
 import '../core/download_engine.dart';
+import 'audio_artwork.dart';
 import 'media_service.dart';
 
 /// Tab Musik ala Spotify: daftar file audio (dari riwayat + folder
@@ -23,6 +25,7 @@ class MusicTab extends StatefulWidget {
 
 class _MusicTabState extends State<MusicTab> {
   List<MediaTrack> _tracks = [];
+  final Map<String, Uint8List> _artwork = {};
   bool _busy = false;
 
   @override
@@ -60,6 +63,23 @@ class _MusicTabState extends State<MusicTab> {
       final tracks = byPath.values.toList()
         ..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
       setState(() => _tracks = tracks);
+      // Sampul MP3 (ID3 APIC, port v1.0.85): baca 1 MB pertama tiap
+      // lagu .mp3; video tidak diambil sampulnya (butuh ffmpeg).
+      for (final t in tracks) {
+        if (!t.path.toLowerCase().endsWith('.mp3')) continue;
+        try {
+          final bytes = await File(
+            t.path,
+          ).openRead(0, 1024 * 1024).fold<Uint8List>(
+            Uint8List(0),
+            (a, c) => Uint8List.fromList([...a, ...c]),
+          );
+          final art = extractMp3Artwork(bytes);
+          if (art != null && mounted) {
+            setState(() => _artwork[t.path] = art);
+          }
+        } catch (_) {}
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -83,6 +103,28 @@ class _MusicTabState extends State<MusicTab> {
                 ),
                 const Spacer(),
                 IconButton(
+                  icon: Icon(
+                    Icons.shuffle,
+                    color: service.shuffle
+                        ? Theme.of(context).colorScheme.primary
+                        : null,
+                  ),
+                  onPressed: () => service.toggleShuffle(),
+                  tooltip: 'Acak',
+                ),
+                IconButton(
+                  icon: Icon(
+                    service.repeat == MdmRepeatMode.one
+                        ? Icons.repeat_one
+                        : Icons.repeat,
+                    color: service.repeat != MdmRepeatMode.off
+                        ? Theme.of(context).colorScheme.primary
+                        : null,
+                  ),
+                  onPressed: () => service.toggleRepeat(),
+                  tooltip: 'Ulang',
+                ),
+                IconButton(
                   icon: const Icon(Icons.refresh),
                   onPressed: _busy ? null : _load,
                   tooltip: 'Muat ulang',
@@ -94,7 +136,13 @@ class _MusicTabState extends State<MusicTab> {
               Card(
                 color: Theme.of(context).colorScheme.primaryContainer,
                 child: ListTile(
-                  leading: const Icon(Icons.music_note),
+                  leading: _artwork[current.path] != null
+                      ? CircleAvatar(
+                          backgroundImage: MemoryImage(
+                            _artwork[current.path]!,
+                          ),
+                        )
+                      : const Icon(Icons.music_note),
                   title: Text(
                     current.title,
                     maxLines: 1,
@@ -129,13 +177,19 @@ class _MusicTabState extends State<MusicTab> {
               for (var i = 0; i < _tracks.length; i++)
                 Card(
                   child: ListTile(
-                    leading: CircleAvatar(
-                      child: Text(
-                        _tracks[i].title.isNotEmpty
-                            ? _tracks[i].title[0].toUpperCase()
-                            : '?',
-                      ),
-                    ),
+                    leading: _artwork[_tracks[i].path] != null
+                        ? CircleAvatar(
+                            backgroundImage: MemoryImage(
+                              _artwork[_tracks[i].path]!,
+                            ),
+                          )
+                        : CircleAvatar(
+                            child: Text(
+                              _tracks[i].title.isNotEmpty
+                                  ? _tracks[i].title[0].toUpperCase()
+                                  : '?',
+                            ),
+                          ),
                     title: Text(
                       _tracks[i].title,
                       maxLines: 1,

@@ -137,8 +137,18 @@ class _MediaPlayerScreenState extends State<MediaPlayerScreen> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         IconButton(
+                          icon: Icon(
+                            Icons.shuffle,
+                            color: service.shuffle
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
+                          ),
+                          onPressed: () => service.toggleShuffle(),
+                          tooltip: 'Acak',
+                        ),
+                        IconButton(
                           icon: const Icon(Icons.skip_previous, size: 36),
-                          onPressed: service.index > 0
+                          onPressed: service.canPrev
                               ? () => service.prev()
                               : null,
                         ),
@@ -155,10 +165,21 @@ class _MediaPlayerScreenState extends State<MediaPlayerScreen> {
                         const SizedBox(width: 16),
                         IconButton(
                           icon: const Icon(Icons.skip_next, size: 36),
-                          onPressed:
-                              service.index + 1 < service.queue.length
+                          onPressed: service.canNext
                               ? () => service.next()
                               : null,
+                        ),
+                        IconButton(
+                          icon: Icon(
+                            service.repeat == MdmRepeatMode.one
+                                ? Icons.repeat_one
+                                : Icons.repeat,
+                            color: service.repeat != MdmRepeatMode.off
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
+                          ),
+                          onPressed: () => service.toggleRepeat(),
+                          tooltip: 'Ulang',
                         ),
                       ],
                     ),

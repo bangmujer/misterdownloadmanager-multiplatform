@@ -1,7 +1,12 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:media_kit/media_kit.dart';
+
+/// Mode ulang antrean (port v1.0.87 MDM iOS): mati, ulang semua,
+/// ulang satu lagu.
+enum MdmRepeatMode { off, all, one }
 
 /// Satu trek media (dari riwayat atau folder unduhan).
 class MediaTrack {
@@ -51,6 +56,13 @@ class MediaPlayerService extends ChangeNotifier {
   StreamSubscription? _durSub;
   StreamSubscription? _playingSub;
   StreamSubscription? _completedSub;
+  // Acak + ulang (port v1.0.87): acak memilih lagu berikut secara
+  // acak (bukan lagu yang sedang diputar); riwayat dipakai tombol
+  // sebelumnya supaya kembali ke lagu yang baru saja diputar.
+  MdmRepeatMode _repeat = MdmRepeatMode.off;
+  bool _shuffle = false;
+  final List<int> _history = [];
+  final Random _random = Random();
 
   List<MediaTrack> get queue => List.unmodifiable(_queue);
   int get index => _index;
@@ -61,6 +73,30 @@ class MediaPlayerService extends ChangeNotifier {
   Duration get duration => _duration;
   bool get hasTrack => current != null;
   Player? get player => _player;
+  MdmRepeatMode get repeat => _repeat;
+  bool get shuffle => _shuffle;
+  bool get canPrev => _shuffle ? _history.isNotEmpty : _index > 0;
+  bool get canNext =>
+      _queue.length > 1 ||
+      _repeat == MdmRepeatMode.one ||
+      _repeat == MdmRepeatMode.all;
+
+  /// Acak: mati -> nyala (riwayat dibersihkan saat dimatikan).
+  void toggleShuffle() {
+    _shuffle = !_shuffle;
+    if (!_shuffle) _history.clear();
+    notifyListeners();
+  }
+
+  /// Ulang: mati -> semua -> satu -> mati.
+  void toggleRepeat() {
+    _repeat = _repeat == MdmRepeatMode.off
+        ? MdmRepeatMode.all
+        : _repeat == MdmRepeatMode.all
+            ? MdmRepeatMode.one
+            : MdmRepeatMode.off;
+    notifyListeners();
+  }
 
   Future<void> _ensurePlayer() async {
     if (_player != null) return;
@@ -85,14 +121,23 @@ class MediaPlayerService extends ChangeNotifier {
       notifyListeners();
     });
     _completedSub = p.stream.completed.listen((done) {
-      if (done) unawaited(next());
+      if (done) unawaited(_onTrackCompleted());
     });
+  }
+
+  Future<void> _onTrackCompleted() async {
+    if (_repeat == MdmRepeatMode.one) {
+      await _openCurrent();
+      return;
+    }
+    await next();
   }
 
   Future<void> playQueue(List<MediaTrack> tracks, int index) async {
     await _ensurePlayer();
     _queue = tracks;
     _index = index;
+    _history.clear();
     await _openCurrent();
   }
 
@@ -120,13 +165,33 @@ class MediaPlayerService extends ChangeNotifier {
   }
 
   Future<void> next() async {
+    if (_queue.isEmpty) return;
+    if (_shuffle && _queue.length > 1) {
+      _history.add(_index);
+      int n;
+      do {
+        n = _random.nextInt(_queue.length);
+      } while (n == _index);
+      _index = n;
+      await _openCurrent();
+      return;
+    }
     if (_index + 1 < _queue.length) {
       _index++;
       await _openCurrent();
+    } else if (_repeat == MdmRepeatMode.all) {
+      _index = 0;
+      await _openCurrent();
     }
+    // Ulang satu ditangani _onTrackCompleted; mati + di ujung: diam.
   }
 
   Future<void> prev() async {
+    if (_shuffle && _history.isNotEmpty) {
+      _index = _history.removeLast();
+      await _openCurrent();
+      return;
+    }
     if (_index > 0) {
       _index--;
       await _openCurrent();
