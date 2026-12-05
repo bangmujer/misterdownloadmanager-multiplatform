@@ -31,8 +31,7 @@ class AppTheme {
       seedColor: Colors.teal,
       brightness: Brightness.dark,
     ),
-    useMaterial3: true,
-  );
+      ),
 
   /// iOS — Cupertino: light, biru sistem, AppBar rata tanpa elevasi.
   static final ThemeData _ios = ThemeData.light().copyWith(
@@ -63,7 +62,6 @@ class AppTheme {
       selectedItemColor: Color(0xFF007AFF),
       unselectedItemColor: Colors.grey,
     ),
-    useMaterial3: true,
   );
 
   /// macOS — gaya Mac: light, biru sistem, latar terang.
@@ -90,7 +88,6 @@ class AppTheme {
         borderRadius: BorderRadius.all(Radius.circular(10)),
       ),
     ),
-    useMaterial3: true,
   );
 
   /// Windows — Fluent/WinUI: light, biru Fluent, font Segoe UI,
@@ -126,7 +123,6 @@ class AppTheme {
         ),
       ),
     ),
-    useMaterial3: true,
   );
 
   /// Linux — GTK/Adwaita: light, biru Adwaita, font Cantarell,
@@ -155,6 +151,5 @@ class AppTheme {
         borderRadius: BorderRadius.all(Radius.circular(6)),
       ),
     ),
-    useMaterial3: true,
   );
 }
