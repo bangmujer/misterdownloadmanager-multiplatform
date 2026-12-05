@@ -8,6 +8,9 @@ namespace Mdm.Windows;
 
 public partial class MainWindow : Window
 {
+    private readonly BrowserBridge _bridge;
+    private string _lastMediaJson = string.Empty;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -25,12 +28,26 @@ public partial class MainWindow : Window
         {
             Cef.Initialize(settings);
         }
+        // Bridge JS → C# (MdmLog/MdmMedia/MdmShare) didaftarkan SEBELUM
+        // navigasi pertama; URL awal dimuat dari kode, bukan Address XAML.
+        _bridge = new BrowserBridge(Browser);
+        _bridge.MediaFound += json =>
+            Dispatcher.Invoke(() =>
+            {
+                _lastMediaJson = json;
+                StatusText.Text = "Media ditemukan: " + json;
+            });
+        _bridge.ShareRequested += json =>
+            Dispatcher.Invoke(() => StatusText.Text = "Share Terabox: " + json);
+        _bridge.LogMessage += msg =>
+            Dispatcher.Invoke(() => StatusText.Text = msg);
         Browser.AddressChanged += (_, e) =>
             Dispatcher.Invoke(() => AddressBox.Text = e.NewValue as string ?? string.Empty);
         Browser.StatusMessage += (_, e) =>
             Dispatcher.Invoke(() => StatusText.Text = e.Value ?? string.Empty);
         Browser.LoadingStateChanged += (_, e) =>
             Dispatcher.Invoke(() => StatusText.Text = e.IsLoading ? "Memuat…" : "Selesai");
+        Browser.Load("https://www.google.com");
     }
 
     private void NavList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -75,8 +92,11 @@ public partial class MainWindow : Window
 
     private void DownloadVideo_Click(object sender, RoutedEventArgs e)
     {
-        // Slice berikutnya: kirim URL halaman/video ke Mdm.Core DownloadEngine.
-        StatusText.Text = "Unduh video: belum diimplementasikan di slice scaffold.";
+        // Slice 2: kirim URL media terakhir ke Mdm.Core DownloadEngine.
+        // Untuk sekarang: tunjukkan media terakhir yang terdeteksi bridge.
+        StatusText.Text = string.IsNullOrEmpty(_lastMediaJson)
+            ? "Belum ada media terdeteksi di halaman ini."
+            : "Media terakhir: " + _lastMediaJson;
     }
 
     protected override void OnClosed(EventArgs e)

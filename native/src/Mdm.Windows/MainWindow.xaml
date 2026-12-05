@@ -49,8 +49,7 @@
           <Button Content="Buka" Click="Go_Click" />
           <Button Content="Unduh video" Click="DownloadVideo_Click" />
         </StackPanel>
-        <wpf:ChromiumWebBrowser x:Name="Browser" Grid.Row="1"
-                                Address="https://www.google.com" />
+        <wpf:ChromiumWebBrowser x:Name="Browser" Grid.Row="1" />
         <StatusBar Grid.Row="2">
           <StatusBarItem>
             <TextBlock x:Name="StatusText" Text="Chromium siap" />
