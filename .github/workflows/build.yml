@@ -43,7 +43,7 @@ jobs:
       - run: flutter build ipa --release --no-codesign
       - run: |
           mkdir -p Payload
-          cp -r build/ios/iphoneos/Runner.app Payload/
+          cp -r build/ios/archive/Runner.xcarchive/Products/Applications/Runner.app Payload/
           zip -r MisterDownloadManager.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
@@ -95,9 +95,9 @@ jobs:
           name: mdm-macos-intel
           path: mac-intel
       - run: |
-          cp -R mac-arm64/misterdownloadmanager.app MisterDownloadManager.app
+          cp -R mac-arm64 MisterDownloadManager.app
           for bin in Contents/MacOS/misterdownloadmanager Contents/Frameworks/App.framework/App Contents/Frameworks/Flutter.framework/Flutter; do
-            lipo -create -output "MisterDownloadManager.app/$bin" "mac-arm64/misterdownloadmanager.app/$bin" "mac-intel/misterdownloadmanager.app/$bin"
+            lipo -create -output "MisterDownloadManager.app/$bin" "mac-arm64/$bin" "mac-intel/$bin"
             lipo -info "MisterDownloadManager.app/$bin"
           done
           hdiutil create -volname MisterDownloadManager -srcfolder MisterDownloadManager.app -ov -format UDZO MisterDownloadManager-macos.dmg
