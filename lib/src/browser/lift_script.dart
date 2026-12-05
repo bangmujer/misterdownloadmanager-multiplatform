@@ -5,7 +5,8 @@
 /// diverifikasi dari tag v1.1.14 (Browser.swift 11.203 baris);
 /// v1.1.15 (tag v1.1.15, Browser.swift 11.299 baris, blob 2ba432bb):
 /// teks terlihat (innerText), pengecualian iframe iklan, dan
-/// `trimTrailingMinHeight`.
+/// `trimTrailingMinHeight`; v1.1.12 (main, Browser.swift 11.326 baris,
+/// blob 5be225ce): dialog GitHub direntangkan 92vh + Liquid Glass.
 ///
 /// Yang di-port persis (logika sama, nama fungsi sama):
 /// - `isDockedSheet` (v1.1.11) — dialog yang nempel di bawah viewport
@@ -39,6 +40,14 @@
 ///   <= 120px, dan celah bawah >= 200px; wadah flex/grid yang
 ///   memusatkan konten tidak disentuh). Tidak menyembunyikan apa pun,
 ///   hanya menghapus tinggi minimum yang memaksa.
+/// - `stretchDockedSheet` + `installGlassDialogStyle` (v1.1.12) —
+///   dialog Overlay GitHub direntangkan ke 92vh (ditandai
+///   `data-mdm-sheet`) dan diberi tampilan Liquid Glass iOS 26
+///   (latar tembus + blur 24px + saturasi 1.6, sudut atas membulat,
+///   garis tepi terang; terang/gelap ikut `data-color-mode` GitHub).
+///   Hanya dialog GitHub yang disentuh; lembar situs lain tetap.
+///   Batas tinggi docked naik ke 0.96*vh (v1.1.12) supaya lembar yang
+///   sudah direntangkan tetap dihitung docked.
 /// - `padDrawer` (px + 24) + `restoreDrawerPad`.
 ///
 /// Yang disederhanakan (perbedaan platform, dicatat jujur):
@@ -62,6 +71,8 @@ var DRAWER_PAD = 'data-mdm-drawer-pad';
 var DRAWER_PAD_TARGET = 'data-mdm-pad-target';
 var ORIG_PAD_BOTTOM = 'data-mdm-orig-pad-bottom';
 var LIFTED = 'data-mdm-lifted';
+var SHEET_STRETCHED = 'data-mdm-sheet';
+var GLASS_STYLE_ID = 'mdm-glass-dialog';
 
 function cssRect(el){
   try {
@@ -172,6 +183,7 @@ function isDockedSheet(el){
   if(!(el instanceof HTMLElement)) return false;
   var cs = window.getComputedStyle(el);
   if(cs.display==='none' || cs.visibility==='hidden') return false;
+  if(el.getAttribute && el.getAttribute(SHEET_STRETCHED)==='1') return true;
   var tag = (el.tagName || '').toUpperCase();
   var role = (el.getAttribute && (el.getAttribute('role') || '').toLowerCase()) || '';
   var isDialog = tag==='DIALOG' || role==='dialog' || role==='alertdialog' ||
@@ -179,9 +191,53 @@ function isDockedSheet(el){
   if(!isDialog) return false;
   var vh = window.innerHeight;
   var r = cssRect(el);
-  if(r.height < 80 || r.height >= vh * 0.9 || r.width < 40) return false;
+  if(r.height < 80 || r.height >= vh * 0.96 || r.width < 40) return false;
   if(r.bottom < vh - 8) return false;
   return true;
+}
+// v1.1.12: dialog Summary GitHub dibuat lebih tinggi (92vh) + Liquid
+// Glass. Hanya dialog Overlay GitHub yang disentuh; lembar situs lain
+// tetap seperti semula.
+function isGitHubDialog(el){
+  var h = '';
+  try { h = location.hostname || ''; } catch(e){}
+  if(!(h==='github.com' || h.slice(-11)==='.github.com')) return false;
+  var cn = (typeof el.className === 'string') ? el.className : '';
+  return cn.indexOf('Overlay') !== -1 || (el.tagName || '').toUpperCase()==='DIALOG';
+}
+function stretchDockedSheet(el){
+  if(!isGitHubDialog(el)) return false;
+  try {
+    el.style.setProperty('height', '92vh', 'important');
+    el.style.setProperty('max-height', '92vh', 'important');
+    el.setAttribute(SHEET_STRETCHED, '1');
+    return true;
+  } catch(e){ return false; }
+}
+// v1.1.12: Liquid Glass iOS 26 untuk dialog Overlay GitHub - kaca
+// buram (latar tembus + blur + saturasi), sudut atas membulat, garis
+// tepi terang. Terang/gelap ikut data-color-mode GitHub (auto ikut
+// sistem). Dipasang sekali; scan() memanggilnya tiap pass.
+function installGlassDialogStyle(){
+  try {
+    if(document.getElementById(GLASS_STYLE_ID)) return;
+    var h = '';
+    try { h = location.hostname || ''; } catch(e){}
+    if(!(h==='github.com' || h.slice(-11)==='.github.com')) return;
+    var dark = false;
+    try {
+      var mode = document.documentElement.getAttribute('data-color-mode') || '';
+      if(mode==='dark') dark = true;
+      else if(mode==='light') dark = false;
+      else dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    } catch(e){}
+    var bg = dark ? 'rgba(13, 17, 23, 0.68)' : 'rgba(255, 255, 255, 0.72)';
+    var bd = dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.55)';
+    var st = document.createElement('style');
+    st.id = GLASS_STYLE_ID;
+    st.textContent = '.Overlay { background: ' + bg + ' !important; backdrop-filter: blur(24px) saturate(1.6) !important; -webkit-backdrop-filter: blur(24px) saturate(1.6) !important; border: 1px solid ' + bd + ' !important; border-radius: 24px 24px 0 0 !important; box-shadow: 0 -8px 40px rgba(0, 0, 0, 0.18) !important; } .Overlay-body { background: transparent !important; }';
+    (document.head || document.documentElement).appendChild(st);
+  } catch(e){}
 }
 function rectIsBar(r, vh, px, slack){
   return r.height > 0 && r.height <= px + slack &&
@@ -295,11 +351,13 @@ function releaseEl(el){
 }
 function scan(){
   var px = CHROME;
+  installGlassDialogStyle();
   var all = document.querySelectorAll('body *');
   for(var i=0; i<all.length; i++){
     var el = all[i];
     if(isDockedSheet(el)){
       if(el.getAttribute(DRAWER_PAD) !== String(px + 24)) padDrawer(el, px);
+      stretchDockedSheet(el);
       continue;
     }
     if(isBottomBar(el, px, 8) || isBottomSheet(el, px) ||

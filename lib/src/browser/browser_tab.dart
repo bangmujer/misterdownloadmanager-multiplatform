@@ -2,25 +2,36 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_chromium_webview/flutter_chromium_webview.dart'
+    as cef;
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter/webview_flutter.dart' as wv;
+import 'package:webview_windows/webview_windows.dart' as win;
 
 import '../ai/ai_client.dart';
 import '../core/download_engine.dart';
+import '../downloads/muxer.dart';
 import '../passwords/password_manager.dart';
 import 'browser_settings.dart';
+import 'desktop_bridge.dart';
+import 'desktop_webview.dart';
+import 'forensic_recorder.dart';
+import 'forensic_store.dart';
 import 'forensics.dart';
 import 'lift_script.dart';
+import 'save_source.dart';
 import 'userscript_manager.dart';
+import 'userscripts.dart';
 
 /// Tab Browser MDM multiplatform.
 ///
-/// WebView asli (webview_flutter) di Android / iOS / macOS. Di Linux dan
-/// Windows belum ada WebView yang dibundel Flutter — tab ini jadi bilah
-/// alamat + pengirim link ke tab Unduh, sampai engine Chrome desktop
-/// (WebView2 / CEF) dipasang.
+/// Engine per platform (satu antarmuka [MdmWebController]):
+/// Android / iOS / macOS → webview_flutter; Windows → WebView2;
+/// Linux → CEF (flutter_chromium_webview).
 /// Tombol "Unduh link ini" mengirim URL halaman aktif ke resolver
 /// (tab Unduh), jadi halaman unduhan / share bisa langsung diunduh.
 ///
@@ -50,9 +61,14 @@ class BrowserTab extends StatefulWidget {
 class BrowserTabState extends State<BrowserTab> {
   static const _homeUrl = 'https://www.google.com';
 
-  /// WebView hanya didukung di Android / iOS / macOS.
+  /// WebView didukung di Android / iOS / macOS (webview_flutter),
+  /// Windows (WebView2), dan Linux (CEF).
   static bool get _webViewSupported =>
-      Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
+      Platform.isAndroid ||
+      Platform.isIOS ||
+      Platform.isMacOS ||
+      Platform.isWindows ||
+      Platform.isLinux;
 
   /// Ambang & lantai ciut, sama seperti iOS (12pt / 80pt).
   static const _collapseDelta = 12.0;
@@ -68,7 +84,12 @@ window.addEventListener('scroll',function(){if(tick)return;tick=true;requestAnim
 post();})();
 ''';
 
-  WebViewController? _controller;
+  MdmWebController? _controller;
+  wv.WebViewController? _flutterController;
+  win.WebviewController? _winController;
+  cef.ChromiumWebViewController? _cefController;
+  MdmLoopbackBridge? _bridge;
+  bool _winReady = false;
   final _urlCtrl = TextEditingController(text: _homeUrl);
   final _addressFocus = FocusNode();
   String _currentUrl = _homeUrl;
@@ -117,9 +138,9 @@ post();})();
         });
       }
     });
-    if (_webViewSupported) {
-      final controller = WebViewController();
-      controller.setJavaScriptMode(JavaScriptMode.unrestricted);
+    if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
+      final controller = wv.WebViewController();
+      controller.setJavaScriptMode(wv.JavaScriptMode.unrestricted);
       controller.addJavaScriptChannel(
         'MdmScroll',
         onMessageReceived: (msg) => _onScrollMessage(msg.message),
@@ -137,34 +158,189 @@ post();})();
         onMessageReceived: (msg) => _onShareMessage(msg.message),
       );
       controller.setNavigationDelegate(
-        NavigationDelegate(
-          onPageStarted: (_) => setState(() => _loading = true),
-          onPageFinished: (url) async {
-            _currentUrl = url;
-            _urlCtrl.text = url;
-            _lastScrollY = 0;
-            _setCollapsed(false);
-            final back = await controller.canGoBack();
-            final forward = await controller.canGoForward();
-            if (mounted) {
-              setState(() {
-                _loading = false;
-                _canGoBack = back;
-                _canGoForward = forward;
-              });
-            }
-            controller.runJavaScript(_scrollScript);
-            _injectPageScripts();
-          },
+        wv.NavigationDelegate(
+          onPageStarted: (_) => _onPageStarted(),
+          onPageFinished: (url) => unawaited(_onPageFinished(url)),
         ),
       );
       controller.loadRequest(Uri.parse(_homeUrl));
-      _controller = controller;
+      _flutterController = controller;
+      _controller = WebViewFlutterMdmController(controller);
+    } else if (Platform.isWindows) {
+      unawaited(_initWindows());
+    } else if (Platform.isLinux) {
+      unawaited(_initLinux());
     }
+  }
+
+  /// Pesan channel JS→Dart dari engine desktop (WebView2 `webMessage`
+  /// / jembatan loopback CEF) — dirutekan ke handler yang sama dengan
+  /// JavaScriptChannel webview_flutter.
+  void _onChannelMessage(String channel, String message) {
+    switch (channel) {
+      case 'MdmScroll':
+        _onScrollMessage(message);
+      case 'MdmLog':
+        _onLogMessage(message);
+      case 'MdmMedia':
+        _onMediaMessage(message);
+      case 'MdmShare':
+        _onShareMessage(message);
+    }
+  }
+
+  void _onPageStarted() {
+    if (mounted) setState(() => _loading = true);
+  }
+
+  Future<void> _onPageFinished(String url) async {
+    _currentUrl = url;
+    _urlCtrl.text = url;
+    ForensicStore.instance.setHost(url);
+    _lastScrollY = 0;
+    _setCollapsed(false);
+    final back = await _controller?.canGoBack() ?? false;
+    final forward = await _controller?.canGoForward() ?? false;
+    if (mounted) {
+      setState(() {
+        _loading = false;
+        _canGoBack = back;
+        _canGoForward = forward;
+      });
+    }
+    await _controller?.runJavaScript(_scrollScript);
+    await _injectPageScripts();
+  }
+
+  /// Windows: WebView2 + skrip awal (shim channel + perekam forensik +
+  /// timer bypass) disuntik SEBELUM halaman dimuat.
+  Future<void> _initWindows() async {
+    final settings = await BrowserSettings.load();
+    if (!mounted) return;
+    final raw = win.WebviewController();
+    final adapter = WindowsMdmController(
+      raw,
+      onChannelMessage: _onChannelMessage,
+      onPageStarted: _onPageStarted,
+      onPageFinished: (url) => unawaited(_onPageFinished(url)),
+      onUrlChanged: (u) {
+        if (mounted) {
+          setState(() {
+            _currentUrl = u;
+            _urlCtrl.text = u;
+          });
+        }
+      },
+    );
+    final earlyScript =
+        buildDesktopShim(isWindows: true, bridgePort: 0) +
+        forensicRecorderScript +
+        buildTimerBypassScript(
+          mode: settings.timerBypassMode.name,
+          autoClickGetLink: settings.autoClickGetLink,
+        );
+    try {
+      await adapter.initialize(earlyScript: earlyScript);
+    } catch (_) {
+      // WebView2 Runtime tidak ada — tab tetap menampilkan bilah
+      // alamat + pengirim link (fallback di bawah).
+      return;
+    }
+    if (!mounted) return;
+    setState(() {
+      _winController = raw;
+      _controller = adapter;
+      _winReady = true;
+    });
+    await adapter.loadUrl(_homeUrl);
+  }
+
+  /// Linux: CEF + jembatan loopback untuk channel JS→Dart.
+  Future<void> _initLinux() async {
+    final bridge = MdmLoopbackBridge();
+    bridge.onMessage = _onChannelMessage;
+    await bridge.start();
+    if (!mounted) return;
+    final cefController = cef.ChromiumWebViewController(
+      initialUrl: _homeUrl,
+      profileName: 'mdm',
+      mediaPlaybackRequiresUserGesture: false,
+    );
+    final adapter = LinuxMdmController(
+      cefController,
+      onChannelMessage: _onChannelMessage,
+      onPageStarted: _onPageStarted,
+      onPageFinished: (url) => unawaited(_onPageFinished(url)),
+      onUrlChanged: (u) {
+        if (mounted) {
+          setState(() {
+            _currentUrl = u;
+            _urlCtrl.text = u;
+          });
+        }
+      },
+      onEarlyInject: () {
+        // CEF tidak punya API document-created: suntik shim + perekam
+        // seawal mungkin saat navigasi mulai (fetch awal halaman bisa
+        // lolos dari rekaman — lihat LIMITATIONS.md).
+        unawaited(
+          _controller?.runJavaScript(
+            buildDesktopShim(isWindows: false, bridgePort: bridge.port) +
+                forensicRecorderScript,
+          ),
+        );
+      },
+    );
+    setState(() {
+      _bridge = bridge;
+      _cefController = cefController;
+      _controller = adapter;
+    });
+  }
+
+  Widget _buildWebView() {
+    if (Platform.isAndroid || Platform.isIOS || Platform.isMacOS) {
+      if (_flutterController == null) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      return Stack(
+        children: [
+          wv.WebViewWidget(controller: _flutterController!),
+          _floatingButtons(),
+        ],
+      );
+    }
+    if (Platform.isWindows) {
+      if (!_winReady || _winController == null) {
+        return const Center(child: Text('Menyiapkan WebView2…'));
+      }
+      return Stack(
+        children: [
+          win.Webview(_winController!),
+          _floatingButtons(),
+        ],
+      );
+    }
+    if (Platform.isLinux) {
+      if (_cefController == null) {
+        return const Center(child: Text('Menyiapkan CEF…'));
+      }
+      return Stack(
+        children: [
+          cef.ChromiumWebView(controller: _cefController!),
+          _floatingButtons(),
+        ],
+      );
+    }
+    return const Center(
+      child: Text('Browser tidak didukung di platform ini.'),
+    );
   }
 
   @override
   void dispose() {
+    _controller?.dispose();
+    unawaited(_bridge?.stop());
     _urlCtrl.dispose();
     _addressFocus.dispose();
     super.dispose();
@@ -199,7 +375,19 @@ post();})();
     });
   }
 
-  void _onLogMessage(String message) => _log(message);
+  void _onLogMessage(String message) {
+    // Pesan perekam forensik (JSON dengan mdmForensic: true) masuk ke
+    // store forensik; sisanya ke log diagnostik seperti biasa.
+    try {
+      final decoded = jsonDecode(message);
+      if (decoded is Map<String, dynamic> &&
+          decoded['mdmForensic'] == true) {
+        ForensicStore.instance.record(decoded);
+        return;
+      }
+    } catch (_) {}
+    _log(message);
+  }
 
   void _onMediaMessage(String message) {
     try {
@@ -380,6 +568,247 @@ post();})();
     } catch (_) {}
   }
 
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  List<String> _parseJsStringList(String raw) {
+    try {
+      var s = raw;
+      if (s.startsWith('"') && s.endsWith('"')) {
+        s = s.substring(1, s.length - 1).replaceAll(r'\"', '"');
+      }
+      final decoded = jsonDecode(s);
+      if (decoded is List) return decoded.map((e) => e.toString()).toList();
+    } catch (_) {}
+    return [];
+  }
+
+  /// Unduh video yang sedang diputar (power tool, port iOS).
+  /// URL langsung (.mp4/dll) → kirim ke tab Unduh; HLS (.m3u8) →
+  /// unduh segmen lalu gabung via ffmpeg bila ada, kalau tidak
+  /// simpan playlist + segmen mentah di folder.
+  Future<void> _downloadPlayingVideo() async {
+    if (_mediaItems.isEmpty) {
+      _snack('Belum ada video yang terdeteksi di halaman ini.');
+      return;
+    }
+    final url = _mediaItems.last.$2;
+    if (url.toLowerCase().contains('.m3u8')) {
+      await _downloadHls(url);
+      return;
+    }
+    widget.onDownloadLink(url);
+  }
+
+  Future<void> _downloadHls(String playlistUrl) async {
+    try {
+      final dir = await downloadDir();
+      final host = _host.isEmpty ? 'video' : _host;
+      final folder = Directory(
+        '${dir.path}${Platform.pathSeparator}$host-hls',
+      );
+      await folder.create(recursive: true);
+      final dio = Dio();
+      final playlist = await dio.get<String>(
+        playlistUrl,
+        options: Options(
+          responseType: ResponseType.plain,
+          receiveTimeout: const Duration(seconds: 30),
+        ),
+      );
+      final text = playlist.data ?? '';
+      final playlistFile = File(
+        '${folder.path}${Platform.pathSeparator}playlist.m3u8',
+      );
+      await playlistFile.writeAsString(text);
+      final base = Uri.parse(playlistUrl);
+      final segments = <String>{};
+      for (final line in text.split('\n')) {
+        final t = line.trim();
+        if (t.isEmpty || t.startsWith('#')) continue;
+        segments.add(t);
+      }
+      var downloaded = 0;
+      for (final seg in segments.take(500)) {
+        try {
+          final uri = base.resolveUri(Uri.parse(seg));
+          final rel = uri.pathSegments.join('/');
+          if (rel.isEmpty || rel.contains('..')) continue;
+          final target = File(
+            '${folder.path}${Platform.pathSeparator}$rel',
+          );
+          await target.parent.create(recursive: true);
+          final res = await dio.get<List<int>>(
+            uri.toString(),
+            options: Options(
+              responseType: ResponseType.bytes,
+              receiveTimeout: const Duration(seconds: 20),
+            ),
+          );
+          await target.writeAsBytes(res.data ?? []);
+          downloaded++;
+        } catch (_) {}
+      }
+      if (await Muxer.ffmpegAvailable) {
+        final out = '${folder.path}${Platform.pathSeparator}$host.mp4';
+        final r = await Process.run(
+          'ffmpeg',
+          ['-y', '-i', playlistFile.path, '-c', 'copy', out],
+        );
+        if (r.exitCode == 0) {
+          _snack('Video tersimpan: $out ($downloaded segmen).');
+          return;
+        }
+      }
+      _snack(
+        'ffmpeg tidak tersedia — playlist + $downloaded segmen mentah '
+        'tersimpan di: ${folder.path}',
+      );
+    } catch (e) {
+      _snack('Gagal mengunduh video: $e');
+    }
+  }
+
+  /// Unduh semua gambar di halaman jadi satu ZIP (maks 100 gambar,
+  /// total maks 100 MB).
+  Future<void> _downloadAllImages() async {
+    try {
+      final raw = await _controller?.runJavaScriptReturningResult(
+        "JSON.stringify(Array.from(document.images)"
+        ".map(i => i.currentSrc || i.src).filter(Boolean))",
+      );
+      final urls = _parseJsStringList(raw?.toString() ?? '')
+          .where((u) => u.startsWith('http'))
+          .toSet()
+          .take(100)
+          .toList();
+      if (urls.isEmpty) {
+        _snack('Tidak ada gambar di halaman ini.');
+        return;
+      }
+      final dir = await downloadDir();
+      final dio = Dio();
+      final archive = Archive();
+      var bytes = 0;
+      var n = 0;
+      for (final u in urls) {
+        try {
+          final res = await dio.get<List<int>>(
+            u,
+            options: Options(
+              responseType: ResponseType.bytes,
+              receiveTimeout: const Duration(seconds: 15),
+            ),
+          );
+          final data = res.data ?? [];
+          if (data.isEmpty || bytes + data.length > 100 * 1024 * 1024) {
+            continue;
+          }
+          var name =
+              Uri.tryParse(u)?.pathSegments.lastOrNull ?? 'img_$n';
+          if (name.isEmpty) name = 'img_$n';
+          archive.addFile(ArchiveFile(name, data.length, data));
+          bytes += data.length;
+          n++;
+        } catch (_) {}
+      }
+      if (n == 0) {
+        _snack('Semua gambar gagal diunduh.');
+        return;
+      }
+      final zipPath =
+          '${dir.path}${Platform.pathSeparator}'
+          '${_host.isEmpty ? 'gambar' : _host}-gambar.zip';
+      await File(zipPath).writeAsBytes(ZipEncoder().encode(archive));
+      _snack('$n gambar tersimpan: $zipPath');
+    } catch (e) {
+      _snack('Gagal mengunduh gambar: $e');
+    }
+  }
+
+  /// Ekspor sesi: URL aktif + riwayat + cookie jadi satu JSON.
+  Future<void> _exportSession() async {
+    try {
+      final dir = await downloadDir();
+      final history = await loadHistory();
+      final cookies = <Map<String, String>>[];
+      final uri = Uri.tryParse(_currentUrl);
+      if (uri != null) {
+        for (final c in await _controller?.getCookies(uri) ?? []) {
+          cookies.add({'name': c.name, 'value': c.value});
+        }
+      }
+      final data = {
+        'url': _currentUrl,
+        'exportedAt': DateTime.now().toIso8601String(),
+        'history': [for (final h in history) h.toJson()],
+        'cookies': cookies,
+      };
+      final path =
+          '${dir.path}${Platform.pathSeparator}mdm-sesi.json';
+      await File(path).writeAsString(jsonEncode(data));
+      _snack('Sesi tersimpan: $path');
+    } catch (e) {
+      _snack('Gagal mengekspor sesi: $e');
+    }
+  }
+
+  /// Simpan salinan offline lengkap halaman (Unduh Source Web v1.0.94):
+  /// DOM hidup + resource → folder + ZIP di folder unduhan.
+  Future<void> _saveOfflinePage() async {
+    final c = _controller;
+    if (c == null) return;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const AlertDialog(
+        content: Row(
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(width: 16),
+            Expanded(child: Text('Mengunduh salinan offline…')),
+          ],
+        ),
+      ),
+    );
+    try {
+      final raw = await c.runJavaScriptReturningResult(collectOfflinePageJs);
+      final decoded = jsonDecode(raw.toString()) as Map<String, dynamic>;
+      final html = decoded['html']?.toString() ?? '';
+      final resources = (decoded['resources'] as List<dynamic>? ?? [])
+          .map((e) => e.toString())
+          .toList();
+      if (html.isEmpty) throw StateError('Halaman kosong.');
+      final dir = await downloadDir();
+      final result = await saveOfflinePage(
+        html: html,
+        resources: resources,
+        pageUri: Uri.parse(_currentUrl),
+        downloadDir: dir,
+      );
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Salinan offline tersimpan: ${result.files} berkas, '
+            '${result.skipped} dilewati. ZIP: ${result.zipPath}',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Gagal menyimpan salinan offline: $e')),
+      );
+    }
+  }
+
   /// Simpan source HTML halaman (Unduh Source Web) ke folder unduhan.
   Future<void> _savePageSource() async {
     try {
@@ -439,6 +868,8 @@ post();})();
         count++;
       }
       await c.runJavaScript(mediaDetectorScript);
+      // Perekam forensik (observasi saja — fetch/XHR/WS/crypto/EME).
+      await c.runJavaScript(forensicRecorderScript);
       _log('Skrip disuntik: lift + $count userscript — $_currentUrl');
     } catch (_) {}
   }
@@ -487,7 +918,7 @@ post();})();
     if (uri == null) return;
     _currentUrl = uri.toString();
     _setCollapsed(false);
-    _controller?.loadRequest(uri);
+    _controller?.loadUrl(uri.toString());
     FocusScope.of(context).unfocus();
   }
 
@@ -497,7 +928,7 @@ post();})();
     _currentUrl = url;
     _setCollapsed(false);
     final uri = Uri.tryParse(url);
-    if (uri != null) _controller?.loadRequest(uri);
+    if (uri != null) _controller?.loadUrl(uri.toString());
   }
 
   Future<void> _openExternal() async {
@@ -512,14 +943,7 @@ post();})();
       children: [
         if (_loading) const LinearProgressIndicator(minHeight: 2),
         Expanded(
-          child: _webViewSupported && _controller != null
-              ? Stack(
-                  children: [
-                    WebViewWidget(controller: _controller!),
-                    _floatingButtons(),
-                  ],
-                )
-              : _desktopFallback(),
+          child: _buildWebView(),
         ),
         AnimatedContainer(
           duration: const Duration(milliseconds: 350),
@@ -600,6 +1024,14 @@ post();})();
               showForensicsSheet(context, _controller, _currentUrl);
             } else if (value == 'save-source') {
               _savePageSource();
+            } else if (value == 'save-offline') {
+              _saveOfflinePage();
+            } else if (value == 'download-playing-video') {
+              _downloadPlayingVideo();
+            } else if (value == 'download-all-images') {
+              _downloadAllImages();
+            } else if (value == 'export-session') {
+              _exportSession();
             }
           },
           itemBuilder: (context) => const [
@@ -643,6 +1075,34 @@ post();})();
               child: ListTile(
                 leading: Icon(Icons.code),
                 title: Text('Simpan source halaman'),
+              ),
+            ),
+            PopupMenuItem(
+              value: 'save-offline',
+              child: ListTile(
+                leading: Icon(Icons.archive),
+                title: Text('Simpan halaman offline (ZIP)'),
+              ),
+            ),
+            PopupMenuItem(
+              value: 'download-playing-video',
+              child: ListTile(
+                leading: Icon(Icons.video_library),
+                title: Text('Unduh video yang diputar'),
+              ),
+            ),
+            PopupMenuItem(
+              value: 'download-all-images',
+              child: ListTile(
+                leading: Icon(Icons.image),
+                title: Text('Unduh semua gambar (ZIP)'),
+              ),
+            ),
+            PopupMenuItem(
+              value: 'export-session',
+              child: ListTile(
+                leading: Icon(Icons.save),
+                title: Text('Ekspor sesi (JSON)'),
               ),
             ),
             PopupMenuItem(
@@ -947,6 +1407,39 @@ post();})();
                     onChanged: (v) =>
                         update(draft.copyWith(timerBypass: v)),
                   ),
+                  if (draft.timerBypass) ...[
+                    ListTile(
+                      title: const Text('Mode Lewati Timer'),
+                      subtitle: Text(draft.timerBypassMode.label),
+                      trailing: DropdownButton<TimerBypassMode>(
+                        value: draft.timerBypassMode,
+                        items: TimerBypassMode.values
+                            .map(
+                              (m) => DropdownMenuItem(
+                                value: m,
+                                child: Text(m.label),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (m) {
+                          if (m != null) {
+                            update(draft.copyWith(timerBypassMode: m));
+                          }
+                        },
+                      ),
+                    ),
+                    SwitchListTile(
+                      title: const Text('Otomatis klik Get Link'),
+                      subtitle: const Text(
+                        'Setelah timer selesai, tombol Get Link diketuk '
+                        'otomatis (sekali per halaman, max 60 detik). '
+                        'Mati = ketuk sendiri.',
+                      ),
+                      value: draft.autoClickGetLink,
+                      onChanged: (v) =>
+                          update(draft.copyWith(autoClickGetLink: v)),
+                    ),
+                  ],
                   SwitchListTile(
                     title: const Text('Lift chrome'),
                     subtitle: const Text(
@@ -988,27 +1481,4 @@ post();})();
     );
   }
 
-  Widget _desktopFallback() {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: const [
-        Icon(Icons.public, size: 48, color: Colors.white38),
-        SizedBox(height: 12),
-        Text(
-          'WebView di Linux / Windows menyusul.',
-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-          textAlign: TextAlign.center,
-        ),
-        SizedBox(height: 8),
-        Text(
-          'Flutter belum membundel WebView untuk Linux dan Windows, jadi '
-          'tab ini sementara jadi bilah alamat saja: ketik alamat di bawah, '
-          'lalu tekan ikon unduh untuk mengirimnya ke resolver, atau buka '
-          'di browser desktop lewat menu titik tiga.',
-          style: TextStyle(color: Colors.white70),
-          textAlign: TextAlign.center,
-        ),
-      ],
-    );
-  }
 }
