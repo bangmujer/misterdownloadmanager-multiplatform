@@ -1,8 +1,8 @@
 name: misterdownloadmanager
-description: "Mister Download Manager — multiplatform port (Android, Linux, Windows, iOS, macOS) in Flutter. Browser + downloader (YouTube, MEGA, Terabox, short-link resolver) + download history."
+description: "Mister Download Manager — multiplatform port (Android, Windows, Linux) in Flutter. Browser + downloader (YouTube, MEGA, Terabox, short-link resolver) + download history."
 publish_to: 'none'
 
-version: 0.1.1+1
+version: 0.2.0+1
 
 environment:
   sdk: ^3.13.5
@@ -14,13 +14,34 @@ dependencies:
   dio: ^5.8.0
   youtube_explode_dart: ^2.5.2
   path_provider: ^2.1.5
-  share_plus: ^10.1.4
+  share_plus: ^13.3.1
   shared_preferences: ^2.3.3
   crypto: ^3.0.6
   pointycastle: ^4.0.0
   flutter_foreground_task: ^11.0.3
   webview_flutter: ^4.13.0
   url_launcher: ^6.3.1
+  archive: ^4.0.7
+  flutter_markdown: ^0.7.7
+  image_picker: ^1.1.2
+  file_picker: ^13.4.1
+  speech_to_text: ^7.0.0
+  flutter_secure_storage: ^11.2.0
+  image: ^4.5.4
+  zxing2: ^0.2.4
+  media_kit: ^1.2.1
+  media_kit_video: ^1.2.5
+  mobile_scanner: ^6.0.5
+  dtorrent_task: ^0.4.1
+  dtorrent_parser: ^1.0.9
+
+dependency_overrides:
+  # dtorrent_task 0.4.1 (latest) pins mime ^1.0.4, but share_plus 13.x
+  # needs mime ^2.0.0. dtorrent_task only uses lookupMimeType (its
+  # HTTP server), whose signature is unchanged in mime 2.0.0 —
+  # verified from dtorrent_task 0.4.1 source. Remove this when a
+  # newer dtorrent_task allows mime 2.x.
+  mime: ^2.0.0
 
 dev_dependencies:
   flutter_test:

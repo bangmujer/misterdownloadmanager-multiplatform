@@ -1,0 +1,61 @@
+# Features — Mister Download Manager (multiplatform) v0.2.0
+
+Every feature below is implemented in the code. Anything not listed here is not in the app.
+
+## Browser
+
+- WebView on Android (webview_flutter). On Windows/Linux the tab is an address bar + link sender until a desktop WebView engine lands (see LIMITATIONS.md).
+- Safari-style collapsing bottom chrome: full bar (64px) collapses to a host pill (44px) on scroll down, expands on scroll up / top / address focus.
+- Address pill (Via-style): tap the pill to open the address field with the whole URL selected.
+- "Unduh link ini" sends the current page URL to the Unduh tab resolver.
+- Floating DevTools + Media buttons that hide with the chrome on scroll down (v1.1.8).
+- Lift script: keeps bottom bars, dialogs, and drawers reachable above the chrome; docked bottom sheets are never lifted (v1.1.11); MediaFire empty bars are not lifted; general hide guard refuses root containers and real-content containers (v1.1.10); Terabox video/player containers are never hidden (v1.1.12).
+- Userscripts: Gallery Unlock (open the gallery instead of the camera for file inputs; optional JPEG ±1600px compression with EXIF stripped), AdBlock (element hiding), timer bypass (countdown overlays, Skip/Continue), Terabox cleanup + floating "Unduh di MDM" button on Terabox share pages.
+- Browser AI panel: ask about the current page (page text up to 4000 chars as context).
+- Password autofill from the password manager; web forensics sheet; page-source download.
+
+## Downloads
+
+- Link resolver: short links followed to the final URL, then the media resolved per service.
+- YouTube: search (Video | Music), muxed streams (≤720p), audio-only, video-only + audio auto-merge via ffmpeg; PoToken/BotGuard failures shown as a friendly error.
+- MEGA: public file links + folder browsing (share-key decryption), AES-128-CTR decrypt, resume by restart.
+- Terabox: share links, folder navigation, `ndus` login cookie for listing.
+- Social (via Cobalt): Facebook, Instagram, Threads, X, TikTok.
+- Cloud: Dropbox, Google Drive, MediaFire, PixelDrain, GoFile.
+- Torrents: .torrent files + magnet links (DHT metadata), peer download, pause/resume/stop.
+- Debrid: Real-Debrid, AllDebrid, Premiumize, TorBox, Mega-Debrid (keys in secure storage).
+- Archives: extract ZIP, TAR, TAR.GZ into a same-named subfolder.
+- Queue: max 3 concurrent downloads, pause/resume (HTTP Range), persistence across restarts, per-job progress + speed, clear completed.
+- Multi-connection: 8–60 parallel connections per file (default 32), empty segments retried once, falls back to 1 connection when the server ignores Range.
+- Android foreground service: notification with progress + speed while downloading.
+
+## History & Files
+
+- History: title, service, size, date; share or delete (deletes the file too).
+- My Files: browse the download folder (subfolders, search, sort by name/date/size), play media, share, delete, open with the system app (desktop).
+
+## Media & Music
+
+- Player (mpv via media_kit): full-screen video or audio, seek slider, volume, previous/next, auto-advance.
+- Mini player bar above the tab bar while something plays.
+- Music tab: audio files from history + the download folder, Spotify-style list, now-playing card.
+
+## AI
+
+- OpenAI-compatible chat (bring your own key + base URL + model; model list from `/v1/models`).
+- Sessions saved locally; one image/file attachment per question (photos downscaled to JPEG ≤1600px, EXIF stripped when compression is on; small text files included as text).
+- Voice input (speech-to-text), Markdown answers, prompt/completion token counts.
+
+## Tools
+
+- Password manager: encrypted on-device, add/edit/delete/search, copy, generate 16-char passwords, browser autofill.
+- QR scanner: camera (mobile) or image file (all platforms), URLs open in the browser.
+- Web forensics (subset): page info, HTTP headers, cookies, scripts, localStorage keys, fingerprint probes (canvas, WebGL, plugins, hardware).
+- Userscript manager: toggle built-in scripts, import .js files.
+- Settings: connection count, Terabox `ndus` cookie, Cobalt instance, clear history.
+
+## Desktop (Windows/Linux)
+
+- Sectioned sidebar (NavigationRail) with an active-download badge on Unduh.
+- Two-column Downloads: queue on the left, selected section on the right.
+- Per-platform themes: Android Material 3, Windows Fluent (approximation), Linux Adwaita (approximation).
