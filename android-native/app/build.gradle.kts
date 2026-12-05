@@ -34,6 +34,13 @@ android {
     buildFeatures {
         viewBinding = true
     }
+    // Shared browser JS: satu sumber di native/shared-js, dicopy ke assets
+    // saat build (bukan duplikat di repo). Regenerasi: tools/extract-shared-js.py
+    sourceSets {
+        getByName("main") {
+            assets.srcDirs("src/main/assets", "build/generated/mdm-js")
+        }
+    }
 }
 
 dependencies {
@@ -43,3 +50,10 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.webkit:webkit:1.12.1")
 }
+
+// Copy shared-js (*.js saja) ke generated assets sebelum mergeAssets.
+val copySharedJs by tasks.registering(Copy::class) {
+    from("../../native/shared-js") { include("*.js") }
+    into("build/generated/mdm-js")
+}
+tasks.named("preBuild") { dependsOn(copySharedJs) }
