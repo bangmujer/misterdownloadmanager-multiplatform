@@ -1,0 +1,28 @@
+# Release-notes categories for GitHub's auto-generated notes.
+# Used by "Generate release notes" and by the release-body script
+# (.github/scripts/make-release-body.sh). Pull requests are grouped by
+# their labels; anything unlabeled falls under "Other Changes".
+# Direct pushes to main (no PR) do not appear here — they are covered by
+# the Full Changelog compare link in the release body.
+changelog:
+  exclude:
+    labels:
+      - ignore-for-release
+  categories:
+    - title: "🚀 What's New"
+      labels:
+        - feature
+        - enhancement
+    - title: "✨ Improvements"
+      labels:
+        - improvement
+        - refactor
+        - performance
+        - docs
+    - title: "🐛 Bug Fixes"
+      labels:
+        - fix
+        - bug
+    - title: "🧰 Other Changes"
+      labels:
+        - "*"
