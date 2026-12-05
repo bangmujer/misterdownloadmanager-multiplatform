@@ -1,0 +1,202 @@
+name: "MDM multiplatform v0.1.0"
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter build ipa --release --no-codesign
+      - run: |
+          mkdir -p Payload
+          cp -r build/ios/iphoneos/Runner.app Payload/
+          zip -r MisterDownloadManager.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-ipa
+          path: MisterDownloadManager.ipa
+
+  build-macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter build macos --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-macos-arm64
+          path: build/macos/Build/Products/Release/misterdownloadmanager.app
+
+  build-macos-intel:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter build macos --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-macos-intel
+          path: build/macos/Build/Products/Release/misterdownloadmanager.app
+
+  build-macos-universal:
+    needs: [build-macos-arm64, build-macos-intel]
+    runs-on: macos-15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdm-macos-arm64
+          path: mac-arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdm-macos-intel
+          path: mac-intel
+      - run: |
+          cp -R mac-arm64/misterdownloadmanager.app MisterDownloadManager.app
+          for bin in Contents/MacOS/misterdownloadmanager Contents/Frameworks/App.framework/App Contents/Frameworks/Flutter.framework/Flutter; do
+            lipo -create -output "MisterDownloadManager.app/$bin" "mac-arm64/misterdownloadmanager.app/$bin" "mac-intel/misterdownloadmanager.app/$bin"
+            lipo -info "MisterDownloadManager.app/$bin"
+          done
+          hdiutil create -volname MisterDownloadManager -srcfolder MisterDownloadManager.app -ov -format UDZO MisterDownloadManager-macos.dmg
+          ls -lh MisterDownloadManager-macos.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-macos
+          path: MisterDownloadManager-macos.dmg
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter build windows --release
+      - run: choco install innosetup -y
+      - run: iscc windows/installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-windows
+          path: windows/installer-out/MisterDownloadManager-Windows-Setup.exe
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter build linux --release
+      - run: |
+          PKG=deb-pkg
+          rm -rf $PKG
+          mkdir -p $PKG/DEBIAN $PKG/usr/lib/misterdownloadmanager $PKG/usr/bin $PKG/usr/share/applications $PKG/usr/share/icons/hicolor/512x512/apps
+          cp -r build/linux/x64/release/bundle/* $PKG/usr/lib/misterdownloadmanager/
+          ln -sf /usr/lib/misterdownloadmanager/misterdownloadmanager $PKG/usr/bin/misterdownloadmanager
+          cp linux/misterdownloadmanager.desktop $PKG/usr/share/applications/misterdownloadmanager.desktop
+          cp linux/app_icon.png $PKG/usr/share/icons/hicolor/512x512/apps/misterdownloadmanager.png 2>/dev/null || echo "no app icon yet, skipping"
+          cat > $PKG/DEBIAN/control <<'EOF'
+          Package: misterdownloadmanager
+          Version: 0.1.0
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Bang Mujer <bangmujer@users.noreply.github.com>
+          Description: Mister Download Manager — multiplatform port
+           Browser + downloader (YouTube, MEGA, Terabox, sosial via
+           Cobalt, cloud, short-link resolver) + riwayat unduhan.
+          EOF
+          dpkg-deb --build $PKG MisterDownloadManager-linux.deb
+          ls -lh MisterDownloadManager-linux.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-linux
+          path: MisterDownloadManager-linux.deb
+
+  publish:
+    needs: [build-apk, build-ipa, build-macos-universal, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdm-apk
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdm-ipa
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdm-macos
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdm-windows
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdm-linux
+          path: dist
+      - run: |
+          mv dist/app-release.apk dist/MisterDownloadManager.apk
+          ls -la dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Mister Download Manager latest"
+          files: |
+            dist/MisterDownloadManager.apk
+            dist/MisterDownloadManager.ipa
+            dist/MisterDownloadManager-macos.dmg
+            dist/MisterDownloadManager-Windows-Setup.exe
+            dist/MisterDownloadManager-linux.deb
