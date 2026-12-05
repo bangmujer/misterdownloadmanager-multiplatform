@@ -1,6 +1,6 @@
 # Mister Download Manager — Multiplatform
 
-Port multiplatform (Android, Linux, Windows, iOS, macOS) dari [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios) (Swift/SwiftUI), ditulis ulang di Flutter — satu codebase, semua platform. Browser + downloader + riwayat unduhan.
+Port multiplatform (Android, Windows, Linux) dari [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios) (Swift/SwiftUI), ditulis ulang di Flutter — satu codebase, tiga platform. Browser + downloader + riwayat unduhan. iOS dan macOS tidak dibangun di repo ini — sudah ada aplikasi Swift-nya sendiri di [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios).
 
 > v0.1.0 adalah scaffold + inti downloader. Forensik web, log DRM, lewati timer, dan AdBlock Ghostery dari MDM iOS belum di-port — menyusul per arahan Ruslim.
 
@@ -9,8 +9,6 @@ Port multiplatform (Android, Linux, Windows, iOS, macOS) dari [MDM iOS](https://
 | Platform | Status v0.1.0 |
 | --- | --- |
 | Android | APK (debug + release via CI) |
-| iOS | IPA unsigned (via CI) |
-| macOS | DMG Universal — Intel + Apple Silicon (via CI) |
 | Windows | Setup .exe — Inno Setup (via CI) |
 | Linux | .deb amd64 (via CI) |
 
@@ -19,8 +17,6 @@ Port multiplatform (Android, Linux, Windows, iOS, macOS) dari [MDM iOS](https://
 Setiap push hijau ke `main` menerbitkan file yang sama di release `latest`:
 
 - Android: `MisterDownloadManager.apk`
-- iOS: `MisterDownloadManager.ipa` (unsigned — AltStore / TrollStore / ESign)
-- macOS: `MisterDownloadManager-macos.dmg` (Universal)
 - Windows: `MisterDownloadManager-Windows-Setup.exe`
 - Linux: `MisterDownloadManager-linux.deb`
 
@@ -30,7 +26,7 @@ https://github.com/bangmujer/misterdownloadmanager-multiplatform/releases/downlo
 
 ## Fitur v0.1.0
 
-- **Browser** — WebView di Android / iOS / macOS (bilah alamat, kembali/maju/muat ulang, tombol "Unduh link ini" yang mengirim URL halaman aktif ke resolver). Di Linux / Windows tab Browser sementara jadi bilah alamat + pengirim link, karena Flutter belum membundel WebView desktop.
+- **Browser** — WebView di Android (bilah alamat, kembali/maju/muat ulang, tombol "Unduh link ini" yang mengirim URL halaman aktif ke resolver). Di Linux / Windows tab Browser sementara jadi bilah alamat + pengirim link, karena Flutter belum membundel WebView desktop.
 - **Unduh** — tempel link apa saja: short link di-follow sampai link final, lalu medianya diunduh. Terabox, MEGA, YouTube (video + audio digabung jadi satu .mp4), Facebook / Instagram / Threads / X / TikTok via Cobalt, Dropbox, Google Drive, MediaFire, PixelDrain, GoFile, dan file langsung. Unduhan multi-koneksi (8–60 koneksi, bawaan 32, segmen kosong diulang sekali) + foreground service Android (notifikasi progres + kecepatan).
 - **Riwayat** — semua unduhan tersimpan (judul, layanan, ukuran, tanggal); bagikan atau hapus file dari riwayat.
 - **Tools** — pengaturan koneksi, cookie Terabox (`ndus`), instansi Cobalt, catatan per layanan, hapus riwayat.
