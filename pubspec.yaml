@@ -2,7 +2,7 @@ name: misterdownloadmanager
 description: "Mister Download Manager — multiplatform port (Android, Linux, Windows, iOS, macOS) in Flutter. Browser + downloader (YouTube, MEGA, Terabox, short-link resolver) + download history."
 publish_to: 'none'
 
-version: 0.1.0+1
+version: 0.1.1+1
 
 environment:
   sdk: ^3.13.5
