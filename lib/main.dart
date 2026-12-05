@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
@@ -11,6 +13,7 @@ import 'src/browser/browser_tab.dart';
 import 'src/core/download_engine.dart';
 import 'src/core/link_resolver.dart';
 import 'src/core/platform_detect.dart';
+import 'src/theme/app_theme.dart';
 import 'src/tools/tools_view.dart';
 
 /// Foreground-service callback (top-level, required by the plugin).
@@ -53,13 +56,9 @@ class MdmApp extends StatelessWidget {
     return MaterialApp(
       title: 'Mister Download Manager',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark().copyWith(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: Colors.teal,
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
+      // Tema dipilih per platform (lihat AppTheme): Android Material,
+      // iOS Cupertino, macOS gaya Mac, Windows Fluent, Linux Adwaita.
+      theme: AppTheme.forPlatform(defaultTargetPlatform),
       home: const HomePage(),
     );
   }
@@ -291,6 +290,12 @@ class _HomePageState extends State<HomePage> {
     await _reloadHistory();
   }
 
+  void _onTabTap(int i) {
+    setState(() => _tab = i);
+    // Kembali ke tab Browser → chrome bawah balik penuh.
+    if (i == 0) _browserKey.currentState?.expandChrome();
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -321,33 +326,54 @@ class _HomePageState extends State<HomePage> {
           ),
         ],
       ),
-      bottomNavigationBar: BottomNavigationBar(
-        currentIndex: _tab,
-        onTap: (i) {
-          setState(() => _tab = i);
-          // Kembali ke tab Browser → chrome bawah balik penuh.
-          if (i == 0) _browserKey.currentState?.expandChrome();
-        },
-        type: BottomNavigationBarType.fixed,
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.public),
-            label: 'Browser',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.download),
-            label: 'Unduh',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.history),
-            label: 'Riwayat',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.build),
-            label: 'Tools',
-          ),
-        ],
-      ),
+      // iOS pakai tab bar Cupertino; platform lain pakai
+      // BottomNavigationBar Material yang di-tema per platform.
+      bottomNavigationBar: defaultTargetPlatform == TargetPlatform.iOS
+          ? CupertinoTabBar(
+              currentIndex: _tab,
+              onTap: _onTabTap,
+              items: const [
+                BottomNavigationBarItem(
+                  icon: Icon(Icons.public),
+                  label: 'Browser',
+                ),
+                BottomNavigationBarItem(
+                  icon: Icon(Icons.download),
+                  label: 'Unduh',
+                ),
+                BottomNavigationBarItem(
+                  icon: Icon(Icons.history),
+                  label: 'Riwayat',
+                ),
+                BottomNavigationBarItem(
+                  icon: Icon(Icons.build),
+                  label: 'Tools',
+                ),
+              ],
+            )
+          : BottomNavigationBar(
+              currentIndex: _tab,
+              onTap: _onTabTap,
+              type: BottomNavigationBarType.fixed,
+              items: const [
+                BottomNavigationBarItem(
+                  icon: Icon(Icons.public),
+                  label: 'Browser',
+                ),
+                BottomNavigationBarItem(
+                  icon: Icon(Icons.download),
+                  label: 'Unduh',
+                ),
+                BottomNavigationBarItem(
+                  icon: Icon(Icons.history),
+                  label: 'Riwayat',
+                ),
+                BottomNavigationBarItem(
+                  icon: Icon(Icons.build),
+                  label: 'Tools',
+                ),
+              ],
+            ),
     );
   }
 
