@@ -16,7 +16,7 @@ Paste any link and download it: YouTube, MEGA, Terabox, Facebook / Instagram / T
 
 ## Key Features
 
-- **Browser** — full WebView everywhere: Android (webview_flutter), Windows (WebView2), Linux (CEF). Safari-style collapsing bottom chrome, host pill, floating DevTools + media buttons, userscripts (Gallery Unlock, AdBlock, timer bypass with 3 modes, Terabox cleanup + "Unduh di MDM" share button), lift script that keeps bottom bars and dialogs reachable, AI panel to ask about the current page.
+- **Browser** — full WebView everywhere, native per platform (v0.4.0): Android (system WebView), Windows (Chromium via CefSharp), Linux (CEF 120 via CefGlue, off-screen rendering). Same 13 shared userscripts on all three (JS→native bridge `MdmLog` / `MdmMedia` / `MdmShare`): Safari-style collapsing bottom chrome, host pill, floating DevTools + media buttons, userscripts (Gallery Unlock, AdBlock, timer bypass with 3 modes, Terabox cleanup + "Unduh di MDM" share button), lift script that keeps bottom bars and dialogs reachable, AI panel to ask about the current page.
 - **Downloads** — queue with pause/resume and persistence, multi-connection downloads, MEGA files + folders (AES-128-CTR, fixed key unmerge), Terabox browsing, torrents (.torrent + magnet, DHT metadata), 5 debrid services, archive extraction (ZIP/TAR/TAR.GZ), YouTube search (Video | Music) with auto-merge of video+audio via ffmpeg.
 - **Media & Music** — video/audio player (mpv), Spotify-style Music tab, mini player bar, My Files (browse the download folder, play, share, delete).
 - **AI** — OpenAI-compatible chat (bring your own key), saved sessions, one image/file attachment per question (photos downscaled to JPEG ≤1600px, EXIF stripped), voice input, token usage shown.
