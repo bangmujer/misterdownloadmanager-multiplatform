@@ -22,6 +22,7 @@
 ### Fixed
 - Desktop WebView shim syntax: the minified `mk()` bridge had an unbalanced brace that made both shims invalid JavaScript; rewritten in readable form and covered by a Node harness (4/4).
 - Linux build: first attempt failed at CMake because `media_kit_video_plugin` links `PkgConfig::mpv` — fixed by installing `libmpv-dev` + `libepoxy-dev`.
+- Windows build: the STL1011 silence attempt used a misspelled macro (`__SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS`); corrected to `_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS` so the define actually reaches the webview_windows plugin build.
 
 ## 0.2.0
 
