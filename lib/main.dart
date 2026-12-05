@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'src/ai/ai_tab.dart';
 import 'src/browser/browser_tab.dart';
+import 'src/browser/desktop_webview.dart';
 import 'src/browser/userscript_manager.dart';
 import 'src/core/download_engine.dart';
 import 'src/downloads/download_manager.dart';
@@ -47,7 +48,11 @@ class _DownloadTaskHandler extends TaskHandler {
   void onReceiveData(Object data) {}
 }
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Engine desktop: WebView2 (Windows) / CEF (Linux). No-op di
+  // Android/iOS/macOS.
+  await DesktopEngines.initialize();
   // Foreground service hanya ada di Android/iOS — di desktop (macOS /
   // Windows / Linux) unduhan jalan biasa tanpa service.
   if (Platform.isAndroid || Platform.isIOS) {
