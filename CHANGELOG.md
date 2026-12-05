@@ -18,7 +18,7 @@
 - Page-source download (Unduh Source Web) from the browser menu.
 - Userscript manager: per-script toggles, import .js files.
 - Desktop shell (Windows/Linux): sectioned sidebar with an active-download badge, two-column Downloads.
-- Browser power: lift script with docked-sheet guard (v1.1.11), MediaFire empty-bar skip, general hide guard (v1.1.10), Terabox video guard + share button (v1.1.12), Gallery Unlock userscript, floating DevTools + media buttons (v1.1.8), Via-style address pill with select-all (v1.1.10).
+- Browser power: lift script with docked-sheet guard (v1.1.11), MediaFire empty-bar skip, general hide guard (v1.1.10), Terabox video guard + share button (v1.1.12), Gallery Unlock userscript, floating DevTools + media buttons (v1.1.8), Via-style address pill with select-all (v1.1.10), collapse empty gaps (v1.1.14).
 
 ### Changed
 - Tab bar grows to six tabs: Browser, Unduh, Riwayat, Musik, AI, Tools.
