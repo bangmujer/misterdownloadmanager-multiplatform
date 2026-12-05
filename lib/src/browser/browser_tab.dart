@@ -1,9 +1,19 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+
+import '../ai/ai_client.dart';
+import '../core/download_engine.dart';
+import '../passwords/password_manager.dart';
+import 'browser_settings.dart';
+import 'forensics.dart';
+import 'lift_script.dart';
+import 'userscript_manager.dart';
 
 /// Tab Browser MDM multiplatform.
 ///
@@ -21,9 +31,17 @@ import 'package:webview_flutter/webview_flutter.dart';
 /// awal, atau saat ganti tab. Scroll dibaca lewat JavaScriptChannel
 /// karena webview_flutter tidak mengekspos event scroll.
 class BrowserTab extends StatefulWidget {
-  const BrowserTab({super.key, required this.onDownloadLink});
+  const BrowserTab({
+    super.key,
+    required this.onDownloadLink,
+    this.onTeraboxShare,
+  });
 
   final void Function(String url) onDownloadLink;
+
+  /// Tombol "Unduh di MDM" di halaman share Terabox (v1.1.12).
+  /// Bila null, URL share jatuh ke [onDownloadLink].
+  final void Function(String url)? onTeraboxShare;
 
   @override
   State<BrowserTab> createState() => BrowserTabState();
@@ -58,6 +76,14 @@ post();})();
   bool _canGoForward = false;
   bool _loading = false;
 
+  /// Pengaturan browser (dimuat dari SharedPreferences).
+  BrowserSettings _settings = const BrowserSettings();
+
+  /// Log diagnostik (channel MdmLog + kejadian Dart) + media yang
+  /// terdeteksi halaman (channel MdmMedia).
+  final List<String> _diagLog = [];
+  final List<(String, String)> _mediaItems = [];
+
   /// Chrome bawah sedang ciut jadi pil host atau tidak.
   bool _collapsed = false;
   double _lastScrollY = 0;
@@ -76,9 +102,20 @@ post();})();
   @override
   void initState() {
     super.initState();
+    _loadSettings();
+    unawaited(UserscriptManager.instance.load());
     _addressFocus.addListener(() {
-      // Lagi edit alamat → bar penuh, jangan ciut.
-      if (_addressFocus.hasFocus) _setCollapsed(false);
+      // Lagi edit alamat → bar penuh, jangan ciut; seluruh URL
+      // terseleksi (pil ala Via, v1.1.10) supaya bisa langsung ketik.
+      if (_addressFocus.hasFocus) {
+        _setCollapsed(false);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          _urlCtrl.selection = TextSelection(
+            baseOffset: 0,
+            extentOffset: _urlCtrl.text.length,
+          );
+        });
+      }
     });
     if (_webViewSupported) {
       final controller = WebViewController();
@@ -86,6 +123,18 @@ post();})();
       controller.addJavaScriptChannel(
         'MdmScroll',
         onMessageReceived: (msg) => _onScrollMessage(msg.message),
+      );
+      controller.addJavaScriptChannel(
+        'MdmLog',
+        onMessageReceived: (msg) => _onLogMessage(msg.message),
+      );
+      controller.addJavaScriptChannel(
+        'MdmMedia',
+        onMessageReceived: (msg) => _onMediaMessage(msg.message),
+      );
+      controller.addJavaScriptChannel(
+        'MdmShare',
+        onMessageReceived: (msg) => _onShareMessage(msg.message),
       );
       controller.setNavigationDelegate(
         NavigationDelegate(
@@ -105,6 +154,7 @@ post();})();
               });
             }
             controller.runJavaScript(_scrollScript);
+            _injectPageScripts();
           },
         ),
       );
@@ -126,6 +176,283 @@ post();})();
   void _setCollapsed(bool value) {
     if (_collapsed == value) return;
     if (mounted) setState(() => _collapsed = value);
+    _applyLiftHeight();
+  }
+
+  Future<void> _loadSettings() async {
+    final s = await BrowserSettings.load();
+    if (mounted) setState(() => _settings = s);
+  }
+
+  /// Tinggi chrome bawah saat ini (64 penuh / 44 pil) — dipakai
+  /// sebagai tinggi lift skrip halaman.
+  double get _chromeHeightPx => _collapsed ? 44 : 64;
+
+  void _log(String line) {
+    if (!_settings.diagnosticLog || !mounted) return;
+    final now = DateTime.now();
+    final hh = now.hour.toString().padLeft(2, '0');
+    final mm = now.minute.toString().padLeft(2, '0');
+    setState(() {
+      _diagLog.insert(0, '$hh:$mm $line');
+      if (_diagLog.length > 100) _diagLog.removeRange(100, _diagLog.length);
+    });
+  }
+
+  void _onLogMessage(String message) => _log(message);
+
+  void _onMediaMessage(String message) {
+    try {
+      final data = jsonDecode(message) as Map<String, dynamic>;
+      final type = data['type']?.toString() ?? 'media';
+      final url = data['url']?.toString() ?? '';
+      if (url.isEmpty || !mounted) return;
+      if (_mediaItems.any((e) => e.$2 == url)) return;
+      setState(() => _mediaItems.add((type, url)));
+    } catch (_) {}
+  }
+
+  /// Panel AI browser: tanya tentang halaman ini. Teks halaman
+  /// diambil dari WebView (dipotong 4000 karakter) sebagai konteks;
+  /// AI tidak melihat halaman — hanya teks ini + pertanyaan.
+  Future<void> _askAiAboutPage() async {
+    String pageText = '';
+    try {
+      final result = await _controller?.runJavaScriptReturningResult(
+        "document.body ? document.body.innerText.slice(0, 4000) : ''",
+      );
+      pageText = result?.toString() ?? '';
+    } catch (_) {}
+    if (!mounted) return;
+    final questionCtrl = TextEditingController();
+    String? answer;
+    bool busy = false;
+    await showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Tanya AI tentang halaman ini',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _currentUrl,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Colors.white70),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: questionCtrl,
+                  decoration: const InputDecoration(
+                    hintText: 'Mis. ringkas halaman ini…',
+                    border: OutlineInputBorder(),
+                  ),
+                  minLines: 1,
+                  maxLines: 4,
+                ),
+                const SizedBox(height: 12),
+                if (busy)
+                  const Center(child: CircularProgressIndicator())
+                else if (answer != null)
+                  MarkdownBody(data: answer!, shrinkWrap: true)
+                else if (pageText.isEmpty)
+                  const Text(
+                    'Teks halaman tidak terbaca (halaman kosong atau '
+                    'belum selesai dimuat).',
+                  ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Tutup'),
+                    ),
+                    FilledButton(
+                      onPressed: busy
+                          ? null
+                          : () async {
+                              final q = questionCtrl.text.trim();
+                              if (q.isEmpty) return;
+                              setSheet(() => busy = true);
+                              try {
+                                final settings = await AiSettings.load();
+                                final client = AiClient(settings);
+                                if (!client.configured) {
+                                  setSheet(() {
+                                    busy = false;
+                                    answer =
+                                        'Kunci API belum diisi. Buka tab AI → '
+                                        'Pengaturan, isi base URL + kunci API.';
+                                  });
+                                  return;
+                                }
+                                final result = await client.chat(
+                                  [AiMessage(role: 'user', content: q)],
+                                  systemPrompt:
+                                      'Jawab berdasarkan teks halaman berikut. '
+                                      'Bila jawabannya tidak ada di teks, '
+                                      'katakan begitu.\n\n$pageText',
+                                );
+                                setSheet(() {
+                                  busy = false;
+                                  answer = result.text;
+                                });
+                              } catch (e) {
+                                setSheet(() {
+                                  busy = false;
+                                  answer =
+                                      'Gagal: ${e.toString().replaceFirst('Exception: ', '')}';
+                                });
+                              }
+                            },
+                      child: const Text('Tanya'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+  /// kirim URL halaman ke tampilan Terabox (prefill) bila tersedia,
+  /// kalau tidak ke resolver tab Unduh.
+  /// Isi kata sandi tersimpan untuk host halaman ini.
+  Future<void> _fillPassword() async {
+    final host = Uri.tryParse(_currentUrl)?.host ?? '';
+    if (host.isEmpty) return;
+    final entries = await PasswordStore.forHost(host);
+    if (!mounted) return;
+    if (entries.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Tidak ada kata sandi untuk $host.')),
+      );
+      return;
+    }
+    PasswordEntry entry = entries.first;
+    if (entries.length > 1) {
+      final picked = await showDialog<PasswordEntry>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: Text('Pilih akun — $host'),
+          children: [
+            for (final e in entries)
+              SimpleDialogOption(
+                child: Text(e.username),
+                onPressed: () => Navigator.pop(ctx, e),
+              ),
+          ],
+        ),
+      );
+      if (picked == null) return;
+      entry = picked;
+    }
+    try {
+      final result = await _controller?.runJavaScriptReturningResult(
+        buildAutofillScript(entry),
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.toString() == 'filled'
+                ? 'Kata sandi diisi.'
+                : 'Tidak ada kolom kata sandi di halaman ini.',
+          ),
+        ),
+      );
+    } catch (_) {}
+  }
+
+  /// Simpan source HTML halaman (Unduh Source Web) ke folder unduhan.
+  Future<void> _savePageSource() async {
+    try {
+      final html = await _controller?.runJavaScriptReturningResult(
+        'document.documentElement.outerHTML',
+      );
+      final text = html?.toString() ?? '';
+      if (text.isEmpty) return;
+      final dir = await downloadDir();
+      final host = _host.isEmpty ? 'halaman' : _host;
+      var path = '${dir.path}${Platform.pathSeparator}$host-source.html';
+      var n = 1;
+      while (await File(path).exists()) {
+        n++;
+        path = '${dir.path}${Platform.pathSeparator}$host-source ($n).html';
+      }
+      await File(path).writeAsString(text);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Source tersimpan: $path')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Gagal menyimpan source: $e')));
+    }
+  }
+
+  void _onShareMessage(String message) {
+    try {
+      final data = jsonDecode(message) as Map<String, dynamic>;
+      final url = data['url']?.toString() ?? '';
+      if (url.isEmpty) return;
+      if (widget.onTeraboxShare != null) {
+        widget.onTeraboxShare!(url);
+      } else {
+        widget.onDownloadLink(url);
+      }
+    } catch (_) {}
+  }
+
+  /// Jalankan skrip lift + userscript aktif + detektor media di halaman.
+  Future<void> _injectPageScripts() async {
+    final c = _controller;
+    if (c == null) return;
+    try {
+      var count = 0;
+      if (_settings.liftEnabled) {
+        await c.runJavaScript(
+          buildLiftScript(chromeHeightPx: _chromeHeightPx),
+        );
+        count++;
+      }
+      for (final source in UserscriptManager.instance.scriptsFor(_settings)) {
+        await c.runJavaScript(source);
+        count++;
+      }
+      await c.runJavaScript(mediaDetectorScript);
+      _log('Skrip disuntik: lift + $count userscript — $_currentUrl');
+    } catch (_) {}
+  }
+
+  /// Chrome berubah (ciut/pulih) → terapkan ulang tinggi lift.
+  Future<void> _applyLiftHeight() async {
+    final c = _controller;
+    if (c == null || !_settings.liftEnabled) return;
+    try {
+      await c.runJavaScript(
+        'if (window.__mdmLift) window.__mdmLift('
+        '${_chromeHeightPx.toStringAsFixed(0)});',
+      );
+    } catch (_) {}
   }
 
   void _onScrollMessage(String message) {
@@ -164,6 +491,15 @@ post();})();
     FocusScope.of(context).unfocus();
   }
 
+  /// Muat URL dari luar (mis. hasil pindai QR).
+  void loadUrl(String url) {
+    _urlCtrl.text = url;
+    _currentUrl = url;
+    _setCollapsed(false);
+    final uri = Uri.tryParse(url);
+    if (uri != null) _controller?.loadRequest(uri);
+  }
+
   Future<void> _openExternal() async {
     final uri = Uri.tryParse(_urlCtrl.text.trim());
     if (uri == null) return;
@@ -177,7 +513,12 @@ post();})();
         if (_loading) const LinearProgressIndicator(minHeight: 2),
         Expanded(
           child: _webViewSupported && _controller != null
-              ? WebViewWidget(controller: _controller!)
+              ? Stack(
+                  children: [
+                    WebViewWidget(controller: _controller!),
+                    _floatingButtons(),
+                  ],
+                )
               : _desktopFallback(),
         ),
         AnimatedContainer(
@@ -249,6 +590,16 @@ post();})();
               _controller?.reload();
             } else if (value == 'external') {
               _openExternal();
+            } else if (value == 'settings') {
+              _showBrowserSettings();
+            } else if (value == 'ask-ai') {
+              _askAiAboutPage();
+            } else if (value == 'fill-password') {
+              _fillPassword();
+            } else if (value == 'forensics') {
+              showForensicsSheet(context, _controller, _currentUrl);
+            } else if (value == 'save-source') {
+              _savePageSource();
             }
           },
           itemBuilder: (context) => const [
@@ -264,6 +615,41 @@ post();})();
               child: ListTile(
                 leading: Icon(Icons.open_in_browser),
                 title: Text('Buka di browser luar'),
+              ),
+            ),
+            PopupMenuItem(
+              value: 'ask-ai',
+              child: ListTile(
+                leading: Icon(Icons.smart_toy),
+                title: Text('Tanya AI tentang halaman ini'),
+              ),
+            ),
+            PopupMenuItem(
+              value: 'fill-password',
+              child: ListTile(
+                leading: Icon(Icons.key),
+                title: Text('Isi kata sandi'),
+              ),
+            ),
+            PopupMenuItem(
+              value: 'forensics',
+              child: ListTile(
+                leading: Icon(Icons.search),
+                title: Text('Forensik web'),
+              ),
+            ),
+            PopupMenuItem(
+              value: 'save-source',
+              child: ListTile(
+                leading: Icon(Icons.code),
+                title: Text('Simpan source halaman'),
+              ),
+            ),
+            PopupMenuItem(
+              value: 'settings',
+              child: ListTile(
+                leading: Icon(Icons.settings),
+                title: Text('Pengaturan browser'),
               ),
             ),
           ],
@@ -298,6 +684,306 @@ post();})();
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  /// Tombol melayang DevTools + media (port v1.1.8): ikut hilang saat
+  /// chrome ciut (fade + scale 0.8), balik saat chrome pulih.
+  Widget _floatingButtons() {
+    return Positioned(
+      right: 12,
+      bottom: 12,
+      child: AnimatedOpacity(
+        opacity: _collapsed ? 0 : 1,
+        duration: const Duration(milliseconds: 250),
+        child: AnimatedScale(
+          scale: _collapsed ? 0.8 : 1,
+          duration: const Duration(milliseconds: 250),
+          child: IgnorePointer(
+            ignoring: _collapsed,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                FloatingActionButton.small(
+                  heroTag: 'devtools',
+                  onPressed: _showDevTools,
+                  tooltip: 'DevTools',
+                  child: const Icon(Icons.code),
+                ),
+                const SizedBox(width: 8),
+                FloatingActionButton.small(
+                  heroTag: 'media',
+                  onPressed: _showMediaPanel,
+                  tooltip: 'Media di halaman',
+                  child: const Icon(Icons.movie),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showDevTools() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.6,
+        minChildSize: 0.4,
+        maxChildSize: 0.9,
+        builder: (context, scrollCtrl) => Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Row(
+                children: [
+                  const Text(
+                    'DevTools',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton.icon(
+                    onPressed: () {
+                      _injectPageScripts();
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Skrip lift + userscript dimuat ulang'),
+                        ),
+                      );
+                    },
+                    icon: const Icon(Icons.refresh, size: 18),
+                    label: const Text('Muat ulang skrip'),
+                  ),
+                  TextButton.icon(
+                    onPressed: () {
+                      setState(_diagLog.clear);
+                      Navigator.of(context).pop();
+                    },
+                    icon: const Icon(Icons.delete, size: 18),
+                    label: const Text('Bersihkan log'),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _currentUrl,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(color: Colors.white70),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      _showBrowserSettings();
+                    },
+                    child: const Text('Pengaturan browser'),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(),
+            Expanded(
+              child: _diagLog.isEmpty
+                  ? const Center(
+                      child: Text(
+                        'Log diagnostik kosong.\nNyalakan "Log diagnostik" '
+                        'di Pengaturan browser.',
+                        textAlign: TextAlign.center,
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: scrollCtrl,
+                      itemCount: _diagLog.length,
+                      itemBuilder: (context, i) => ListTile(
+                        dense: true,
+                        title: Text(
+                          _diagLog[i],
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showMediaPanel() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (context) => DraggableScrollableSheet(
+        expand: false,
+        initialChildSize: 0.6,
+        minChildSize: 0.4,
+        maxChildSize: 0.9,
+        builder: (context, scrollCtrl) => Column(
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+              child: Row(
+                children: [
+                  Text(
+                    'Media di halaman',
+                    style: TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(),
+            Expanded(
+              child: _mediaItems.isEmpty
+                  ? const Center(
+                      child: Text(
+                        'Belum ada media terdeteksi di halaman ini.',
+                        textAlign: TextAlign.center,
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: scrollCtrl,
+                      itemCount: _mediaItems.length,
+                      itemBuilder: (context, i) {
+                        final (type, url) = _mediaItems[i];
+                        return ListTile(
+                          leading: Icon(
+                            type == 'link'
+                                ? Icons.link
+                                : Icons.play_circle,
+                          ),
+                          title: Text(
+                            url,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                          subtitle: Text(type),
+                          trailing: IconButton(
+                            icon: const Icon(Icons.download),
+                            tooltip: 'Unduh media ini',
+                            onPressed: () {
+                              Navigator.of(context).pop();
+                              widget.onDownloadLink(url);
+                            },
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _showBrowserSettings() {
+    var draft = _settings;
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          Future<void> update(BrowserSettings next) async {
+            draft = next;
+            setDialogState(() {});
+            await next.save();
+            if (mounted) setState(() => _settings = next);
+            _injectPageScripts();
+          }
+
+          return AlertDialog(
+            title: const Text('Pengaturan browser'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SwitchListTile(
+                    title: const Text('Buka galeri saat pilih foto'),
+                    subtitle: const Text(
+                      'Input file dibuka sebagai galeri, bukan kamera.',
+                    ),
+                    value: draft.galleryUnlock,
+                    onChanged: (v) =>
+                        update(draft.copyWith(galleryUnlock: v)),
+                  ),
+                  SwitchListTile(
+                    title: const Text('Kompres foto sebelum dikirim'),
+                    subtitle: const Text(
+                      'Foto dikecilkan ke JPEG ±1600px, EXIF/lokasi dibuang.',
+                    ),
+                    value: draft.compressPhotos,
+                    onChanged: (v) =>
+                        update(draft.copyWith(compressPhotos: v)),
+                  ),
+                  SwitchListTile(
+                    title: const Text('AdBlock'),
+                    subtitle: const Text(
+                      'Sembunyikan elemen iklan di halaman.',
+                    ),
+                    value: draft.adBlock,
+                    onChanged: (v) => update(draft.copyWith(adBlock: v)),
+                  ),
+                  SwitchListTile(
+                    title: const Text('Lewati Timer'),
+                    subtitle: const Text(
+                      'Lewati hitung mundur di halaman pemendek link.',
+                    ),
+                    value: draft.timerBypass,
+                    onChanged: (v) =>
+                        update(draft.copyWith(timerBypass: v)),
+                  ),
+                  SwitchListTile(
+                    title: const Text('Lift chrome'),
+                    subtitle: const Text(
+                      'Angkat bilah/dialog bawah di atas chrome browser.',
+                    ),
+                    value: draft.liftEnabled,
+                    onChanged: (v) =>
+                        update(draft.copyWith(liftEnabled: v)),
+                  ),
+                  SwitchListTile(
+                    title: const Text('Log diagnostik'),
+                    subtitle: const Text(
+                      'Catat kejadian skrip ke panel DevTools.',
+                    ),
+                    value: draft.diagnosticLog,
+                    onChanged: (v) =>
+                        update(draft.copyWith(diagnosticLog: v)),
+                  ),
+                  SwitchListTile(
+                    title: const Text('AI di browser'),
+                    subtitle: const Text(
+                      'Ringkas / tanya soal halaman aktif.',
+                    ),
+                    value: draft.browserAi,
+                    onChanged: (v) => update(draft.copyWith(browserAi: v)),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Tutup'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
