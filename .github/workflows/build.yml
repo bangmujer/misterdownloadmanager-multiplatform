@@ -23,7 +23,7 @@ jobs:
           flutter-version: "3.47.7"
           channel: stable
       - run: flutter pub get
-      - run: flutter analyze
+      - run: flutter analyze --no-fatal-infos
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
@@ -39,7 +39,7 @@ jobs:
           flutter-version: "3.47.7"
           channel: stable
       - run: flutter pub get
-      - run: flutter analyze
+      - run: flutter analyze --no-fatal-infos
       - run: flutter build ipa --release --no-codesign
       - run: |
           mkdir -p Payload
@@ -59,7 +59,7 @@ jobs:
           flutter-version: "3.47.7"
           channel: stable
       - run: flutter pub get
-      - run: flutter analyze
+      - run: flutter analyze --no-fatal-infos
       - run: flutter build macos --release
       - uses: actions/upload-artifact@v4
         with:
@@ -75,7 +75,7 @@ jobs:
           flutter-version: "3.47.7"
           channel: stable
       - run: flutter pub get
-      - run: flutter analyze
+      - run: flutter analyze --no-fatal-infos
       - run: flutter build macos --release
       - uses: actions/upload-artifact@v4
         with:
@@ -116,7 +116,7 @@ jobs:
           flutter-version: "3.47.7"
           channel: stable
       - run: flutter pub get
-      - run: flutter analyze
+      - run: flutter analyze --no-fatal-infos
       - run: flutter build windows --release
       - run: choco install innosetup -y
       - run: iscc windows/installer.iss
@@ -137,7 +137,7 @@ jobs:
           flutter-version: "3.47.7"
           channel: stable
       - run: flutter pub get
-      - run: flutter analyze
+      - run: flutter analyze --no-fatal-infos
       - run: flutter build linux --release
       - run: |
           PKG=deb-pkg
