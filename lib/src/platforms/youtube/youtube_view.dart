@@ -25,6 +25,49 @@ class _PendingMerge {
   final String watchUrl;
 }
 
+/// Label codec pendek (port v1.0.76–83 MDM iOS): avc1 -> H.264,
+/// vp09/vp9 -> VP9, av01 -> AV1, mp4a -> AAC, opus -> Opus.
+String shortCodecLabel(String raw) {
+  final c = raw.toLowerCase();
+  if (c.contains('avc1') || c.startsWith('avc.')) return 'H.264';
+  if (c.contains('vp09') || c.contains('vp9')) return 'VP9';
+  if (c.contains('av01')) return 'AV1';
+  if (c.contains('mp4a')) return 'AAC';
+  if (c.contains('opus')) return 'Opus';
+  if (c.contains('vorbis')) return 'Vorbis';
+  return raw.split('.').first;
+}
+
+/// Dedup baris video per resolusi (port v1.0.76–83): satu baris per
+/// qualityLabel — H.264 didahulukan, lalu bitrate tertinggi; hasil
+/// diurutkan H.264 dulu, lalu bitrate turun.
+List<T> dedupVideoStreams<T extends VideoStreamInfo>(List<T> streams) {
+  final byLabel = <String, T>{};
+  for (final s in streams) {
+    final cur = byLabel[s.qualityLabel];
+    if (cur == null) {
+      byLabel[s.qualityLabel] = s;
+      continue;
+    }
+    final sH = s.videoCodec.toLowerCase().contains('avc1');
+    final cH = cur.videoCodec.toLowerCase().contains('avc1');
+    if (sH && !cH) {
+      byLabel[s.qualityLabel] = s;
+    } else if (sH == cH &&
+        s.bitrate.bitsPerSecond > cur.bitrate.bitsPerSecond) {
+      byLabel[s.qualityLabel] = s;
+    }
+  }
+  final out = byLabel.values.toList();
+  out.sort((a, b) {
+    final aH = a.videoCodec.toLowerCase().contains('avc1') ? 0 : 1;
+    final bH = b.videoCodec.toLowerCase().contains('avc1') ? 0 : 1;
+    if (aH != bH) return aH - bH;
+    return b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond);
+  });
+  return out;
+}
+
 /// Tampilan YouTube: cari (Video | Musik), pilih kualitas, antre.
 class YouTubeView extends StatefulWidget {
   const YouTubeView({super.key, required this.manager});
@@ -163,9 +206,9 @@ class _YouTubeViewState extends State<YouTubeView> {
       final manifest = await _yt.videos.streamsClient.getManifest(video.id);
       if (!mounted) return;
       setState(() => _busy = false);
-      final muxed = manifest.muxed.toList();
+      final muxed = dedupVideoStreams(manifest.muxed.toList());
       final audioOnly = manifest.audioOnly.toList();
-      final videoOnly = manifest.videoOnly.toList();
+      final videoOnly = dedupVideoStreams(manifest.videoOnly.toList());
       final audio = _mode == 1;
       await showModalBottomSheet(
         context: context,
@@ -197,7 +240,7 @@ class _YouTubeViewState extends State<YouTubeView> {
                 for (final a in audioOnly)
                   _candidateTile(
                     '${a.bitrate.kiloBitsPerSecond.round()} kbps · '
-                    '${a.container.name}',
+                    '${a.container.name} · ${shortCodecLabel(a.audioCodec)}',
                     a.size.totalBytes,
                     () => _enqueue(
                       video,
@@ -216,7 +259,8 @@ class _YouTubeViewState extends State<YouTubeView> {
                 ),
                 for (final m in muxed)
                   _candidateTile(
-                    '${m.qualityLabel} · ${m.container.name}',
+                    '${m.qualityLabel} · ${m.container.name} · '
+                    '${shortCodecLabel(m.videoCodec)}',
                     m.size.totalBytes,
                     () => _enqueue(
                       video,
@@ -244,7 +288,8 @@ class _YouTubeViewState extends State<YouTubeView> {
                 else
                   for (final v in videoOnly.take(6))
                     _candidateTile(
-                      '${v.qualityLabel} · ${v.container.name}',
+                      '${v.qualityLabel} · ${v.container.name} · '
+                      '${shortCodecLabel(v.videoCodec)}',
                       v.size.totalBytes,
                       () => _enqueuePair(video, v, audioOnly),
                     ),
