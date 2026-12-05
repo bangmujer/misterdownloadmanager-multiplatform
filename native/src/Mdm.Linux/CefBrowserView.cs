@@ -1,0 +1,570 @@
+using Cairo;
+using Gdk;
+using Gtk;
+using Mdm.Core;
+using Xilium.CefGlue;
+
+namespace Mdm.Linux;
+
+/// <summary>
+/// Browser Chromium (CEF 120 via CefGlue) di-embed ke GTK3 dengan
+/// off-screen rendering: CEF me-render ke buffer BGRA, widget ini
+/// melukisnya lewat Cairo; event mouse/keyboard GTK diteruskan ke CEF.
+///
+/// PESAN JS → C#: CefGlue 120 TIDAK punya CefMessageRouter (tidak ada
+/// window.cefQuery). Sebagai gantinya, render process mendaftarkan V8
+/// extension (MdmRenderProcessHandler.OnContextCreated) yang membuat
+/// objek window.MdmLog / MdmMedia / MdmShare dengan fungsi postMessage;
+/// fungsi itu mengirim process message "MdmMessage" [channel, payload]
+/// ke browser process, diterima MdmClient.OnProcessMessageReceived.
+///
+/// API CefGlue di sini diverifikasi langsung dari assembly
+/// Xilium.CefGlue.dll 120.6099.215 (reflection probe), bukan dari ingatan.
+/// </summary>
+public sealed class CefBrowserView : DrawingArea
+{
+    private readonly MdmClient _client;
+    private CefBrowser? _browser;
+    private int _viewWidth = 800;
+    private int _viewHeight = 600;
+
+    private readonly object _pixelsLock = new();
+    private byte[] _pixels = Array.Empty<byte>();
+    private int _pixelsWidth;
+    private int _pixelsHeight;
+    private byte[] _popupPixels = Array.Empty<byte>();
+    private CefRectangle _popupRect;
+    private bool _popupVisible;
+
+    private string _lastMediaJson = string.Empty;
+
+    /// <summary>Media ditemukan (MdmMedia): JSON {type, url}.</summary>
+    public event Action<string>? MediaFound;
+
+    /// <summary>Pesan share Terabox (MdmShare): JSON info share.</summary>
+    public event Action<string>? ShareRequested;
+
+    /// <summary>Perubahan URL / status loading halaman utama.</summary>
+    public event Action<string>? AddressChanged;
+    public event Action<bool, bool, bool>? LoadingChanged;
+
+    public CefBrowserView(string startUrl)
+    {
+        CanFocus = true;
+        AddEvents((int)(EventMask.ButtonPressMask | EventMask.ButtonReleaseMask |
+                        EventMask.PointerMotionMask | EventMask.ScrollMask |
+                        EventMask.KeyPressMask | EventMask.KeyReleaseMask |
+                        EventMask.FocusChangeMask | EventMask.LeaveNotifyMask));
+        _client = new MdmClient(this);
+        _client.ChannelMessage += OnChannelMessage;
+        _client.BrowserCreated += b => _browser = b;
+
+        var windowInfo = CefWindowInfo.Create();
+        windowInfo.SetAsWindowless(IntPtr.Zero, false);
+        // JANGAN CreateBrowserSync di sini: dengan MultiThreadedMessageLoop
+        // =true, UI thread CEF bukan thread utama .NET — CreateBrowserSync
+        // dari thread utama mengembalikan null (terbukti: ArgumentNull-
+        // Exception di FromNative, browser tidak pernah dibuat). Buat
+        // browser lewat task di UI thread; browser-nya tiba lewat
+        // OnAfterCreated → BrowserCreated → _browser.
+        if (!CefRuntime.PostTask(CefThreadId.UI,
+                new CreateBrowserTask(windowInfo, _client, new CefBrowserSettings(), startUrl)))
+        {
+            MdmDebug.Log("PostTask UI gagal — browser tidak dibuat");
+        }
+
+        Drawn += OnDrawn;
+        SizeAllocated += (_, e) =>
+        {
+            _viewWidth = Math.Max(1, e.Allocation.Width);
+            _viewHeight = Math.Max(1, e.Allocation.Height);
+            _browser?.GetHost().WasResized();
+        };
+        ButtonPressEvent += (_, e) => SendMouseClick(e.Event, mouseUp: false);
+        ButtonReleaseEvent += (_, e) => SendMouseClick(e.Event, mouseUp: true);
+        MotionNotifyEvent += (_, e) =>
+            _browser?.GetHost().SendMouseMoveEvent(ToMouseEvent(e.Event), false);
+        ScrollEvent += (_, e) => SendMouseWheel(e.Event);
+        KeyPressEvent += (_, e) => SendKey(e.Event, isDown: true);
+        KeyReleaseEvent += (_, e) => SendKey(e.Event, isDown: false);
+        FocusInEvent += (_, _) => _browser?.GetHost().SetFocus(true);
+        FocusOutEvent += (_, _) => _browser?.GetHost().SetFocus(false);
+        LeaveNotifyEvent += (_, _) =>
+            _browser?.GetHost().SendMouseMoveEvent(new CefMouseEvent { X = -1, Y = -1 }, true);
+    }
+
+    public void Load(string url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return;
+        if (!url.StartsWith("http://") && !url.StartsWith("https://")) url = "https://" + url;
+        _browser?.GetMainFrame().LoadUrl(url);
+    }
+
+    public void GoBack() { if (_browser?.CanGoBack == true) _browser.GoBack(); }
+    public void GoForward() { if (_browser?.CanGoForward == true) _browser.GoForward(); }
+    public void Reload() => _browser?.Reload();
+    public string LastMediaJson => _lastMediaJson;
+
+    internal (int Width, int Height) ViewSize => (_viewWidth, _viewHeight);
+
+    internal void SetPixels(CefPaintElementType type, IntPtr buffer, int width, int height)
+    {
+        var len = width * height * 4;
+        var copy = new byte[len];
+        System.Runtime.InteropServices.Marshal.Copy(buffer, copy, 0, len);
+        lock (_pixelsLock)
+        {
+            if (type == CefPaintElementType.View)
+            {
+                _pixels = copy;
+                _pixelsWidth = width;
+                _pixelsHeight = height;
+            }
+            else
+            {
+                _popupPixels = copy;
+            }
+        }
+        Application.Invoke((_, _) => QueueDraw());
+    }
+
+    internal void SetPopupRect(CefRectangle rect, bool visible)
+    {
+        lock (_pixelsLock)
+        {
+            _popupRect = rect;
+            _popupVisible = visible;
+        }
+        Application.Invoke((_, _) => QueueDraw());
+    }
+
+    internal void InjectScripts(CefFrame frame)
+    {
+        try
+        {
+            frame.ExecuteJavaScript(BrowserScripts.BuildInjectionScript(), frame.Url, 0);
+        }
+        catch
+        {
+            // Injeksikan gagal (mis. shared-js tidak ikut ter-copy): jangan
+            // jatuhkan browser; halaman tetap tampil tanpa skrip MDM.
+        }
+    }
+
+    private void OnChannelMessage(string channel, string payload)
+    {
+        MdmDebug.Log($"channel {channel}: {payload}");
+        switch (channel)
+        {
+            case "MdmMedia":
+                _lastMediaJson = payload;
+                MediaFound?.Invoke(payload);
+                break;
+            case "MdmShare":
+                ShareRequested?.Invoke(payload);
+                break;
+            case "MdmLog":
+                // Log halaman — dibuang di UI (tidak ada konsol di app).
+                break;
+        }
+    }
+
+    private void OnDrawn(object sender, DrawnArgs e)
+    {
+        byte[] pixels;
+        int w, h;
+        byte[] popup;
+        CefRectangle popupRect;
+        bool popupVisible;
+        lock (_pixelsLock)
+        {
+            pixels = _pixels;
+            w = _pixelsWidth;
+            h = _pixelsHeight;
+            popup = _popupPixels;
+            popupRect = _popupRect;
+            popupVisible = _popupVisible;
+        }
+        var cr = e.Cr;
+        if (pixels.Length > 0 && w > 0 && h > 0)
+        {
+            using var surface = new ImageSurface(pixels, Format.ARGB32, w, h, w * 4);
+            cr.SetSourceSurface(surface, 0, 0);
+            cr.Paint();
+        }
+        if (popupVisible && popup.Length > 0 && popupRect.Width > 0 && popupRect.Height > 0)
+        {
+            using var surface = new ImageSurface(popup, Format.ARGB32, popupRect.Width, popupRect.Height, popupRect.Width * 4);
+            cr.SetSourceSurface(surface, popupRect.X, popupRect.Y);
+            cr.Paint();
+        }
+    }
+
+    private static CefMouseEvent ToMouseEvent(EventButton e) => new()
+    {
+        X = (int)e.X,
+        Y = (int)e.Y,
+        Modifiers = ToModifiers(e.State),
+    };
+
+    private static CefMouseEvent ToMouseEvent(EventMotion e) => new()
+    {
+        X = (int)e.X,
+        Y = (int)e.Y,
+        Modifiers = ToModifiers(e.State),
+    };
+
+    private static CefMouseEvent ToMouseEvent(EventScroll e) => new()
+    {
+        X = (int)e.X,
+        Y = (int)e.Y,
+        Modifiers = ToModifiers(e.State),
+    };
+
+    private static CefEventFlags ToModifiers(ModifierType state)
+    {
+        var flags = CefEventFlags.None;
+        if (state.HasFlag(ModifierType.ShiftMask)) flags |= CefEventFlags.ShiftDown;
+        if (state.HasFlag(ModifierType.ControlMask)) flags |= CefEventFlags.ControlDown;
+        if (state.HasFlag(ModifierType.Mod1Mask)) flags |= CefEventFlags.AltDown;
+        if (state.HasFlag(ModifierType.Button1Mask)) flags |= CefEventFlags.LeftMouseButton;
+        if (state.HasFlag(ModifierType.Button2Mask)) flags |= CefEventFlags.MiddleMouseButton;
+        if (state.HasFlag(ModifierType.Button3Mask)) flags |= CefEventFlags.RightMouseButton;
+        return flags;
+    }
+
+    private void SendMouseClick(EventButton e, bool mouseUp)
+    {
+        var host = _browser?.GetHost();
+        if (host == null) return;
+        var type = e.Button switch
+        {
+            1 => CefMouseButtonType.Left,
+            2 => CefMouseButtonType.Middle,
+            3 => CefMouseButtonType.Right,
+            _ => CefMouseButtonType.Left,
+        };
+        var clickCount = e.Type switch
+        {
+            EventType.DoubleButtonPress => 2,
+            EventType.TripleButtonPress => 3,
+            _ => 1,
+        };
+        host.SendMouseClickEvent(ToMouseEvent(e), type, mouseUp, clickCount);
+    }
+
+    private void SendMouseWheel(EventScroll e)
+    {
+        var host = _browser?.GetHost();
+        if (host == null) return;
+        // GDK delta ~1.0 per notch; CEF pakai satuan WHEEL_DELTA (120/notch).
+        var dx = (int)(e.DeltaX * 120);
+        var dy = (int)(e.DeltaY * 120);
+        if (dx == 0 && dy == 0)
+        {
+            (dx, dy) = e.Direction switch
+            {
+                ScrollDirection.Up => (0, 120),
+                ScrollDirection.Down => (0, -120),
+                ScrollDirection.Left => (120, 0),
+                ScrollDirection.Right => (-120, 0),
+                _ => (0, 0),
+            };
+        }
+        host.SendMouseWheelEvent(ToMouseEvent(e), dx, dy);
+    }
+
+    private void SendKey(EventKey e, bool isDown)
+    {
+        var host = _browser?.GetHost();
+        if (host == null) return;
+        var keyval = (uint)e.Key;
+        var vk = ToWindowsKeyCode(keyval);
+        var ch = (char)Keyval.ToUnicode(keyval);
+        if (isDown)
+        {
+            host.SendKeyEvent(new CefKeyEvent
+            {
+                EventType = CefKeyEventType.RawKeyDown,
+                WindowsKeyCode = vk,
+                NativeKeyCode = e.HardwareKeycode,
+                Modifiers = ToModifiers(e.State),
+            });
+            if (ch != '\0')
+            {
+                host.SendKeyEvent(new CefKeyEvent
+                {
+                    EventType = CefKeyEventType.Char,
+                    WindowsKeyCode = vk,
+                    NativeKeyCode = e.HardwareKeycode,
+                    Modifiers = ToModifiers(e.State),
+                    Character = ch,
+                    UnmodifiedCharacter = ch,
+                });
+            }
+        }
+        else
+        {
+            host.SendKeyEvent(new CefKeyEvent
+            {
+                EventType = CefKeyEventType.KeyUp,
+                WindowsKeyCode = vk,
+                NativeKeyCode = e.HardwareKeycode,
+                Modifiers = ToModifiers(e.State),
+            });
+        }
+    }
+
+    /// <summary>GDK keyval → Windows virtual-key code. Huruf a-z (keyval
+    /// = kode Unicode huruf kecil) dipetakan ke VK huruf besar; angka
+    /// sama; sisanya tabel tombol khusus yang umum.</summary>
+    private static int ToWindowsKeyCode(uint keyval) => keyval switch
+    {
+        >= 0x61 and <= 0x7a => (int)(keyval - 0x20), // a-z → A-Z
+        0xff08 => 8,    // BackSpace
+        0xff09 => 9,    // Tab
+        0xff0d => 13,   // Return
+        0xff1b => 27,   // Escape
+        0xff50 => 36,   // Home
+        0xff51 => 37,   // Left
+        0xff52 => 38,   // Up
+        0xff53 => 39,   // Right
+        0xff54 => 40,   // Down
+        0xff55 => 33,   // Prior (PageUp)
+        0xff56 => 34,   // Next (PageDown)
+        0xff57 => 35,   // End
+        0xff63 => 45,   // Insert
+        0xffff => 46,   // Delete
+        >= 0xffbe and <= 0xffc9 => (int)(keyval - 0xffbe + 112), // F1-F12
+        _ => (int)keyval,
+    };
+
+    internal void NotifyAddress(string url) => AddressChanged?.Invoke(url);
+    internal void NotifyLoading(bool isLoading, bool canGoBack, bool canGoForward) =>
+        LoadingChanged?.Invoke(isLoading, canGoBack, canGoForward);
+}
+
+/// <summary>CefApp aplikasi: render process handler mendaftarkan objek
+/// MdmLog/MdmMedia/MdmShare di tiap konteks V8 baru.</summary>
+public sealed class MdmApp : CefApp
+{
+    private readonly MdmRenderProcessHandler _renderHandler = new();
+
+    protected override CefRenderProcessHandler GetRenderProcessHandler() => _renderHandler;
+
+    protected override void OnBeforeCommandLineProcessing(string processType, CefCommandLine commandLine)
+    {
+        MdmDebug.Log($"OnBeforeCommandLineProcessing processType='{processType}'");
+        // /dev/shm kecil (container/sandbox, di sini 794M) bikin renderer
+        // mati std::bad_alloc — Chromium pakai /tmp saja untuk shared
+        // memory. Di mesin user biasa flag ini tidak berpengaruh.
+        commandLine.AppendSwitch("disable-dev-shm-usage");
+        // OSR (off-screen rendering) tidak butuh GPU process sama sekali;
+        // di headless/Xvfb proses GPU gagal launch berulang (error 1002)
+        // lalu CEF FATAL "GPU process isn't usable". Software rendering
+        // cukup untuk tab browser MDM.
+        commandLine.AppendSwitch("disable-gpu");
+        // Zygote TIDAK BOLEH dipakai dari host .NET: zygote adalah proses
+        // .NET (apphost + runtime terkelola) dan child process di-fork
+        // darinya — fork proses multithread terkelola membuat child
+        // (GPU/renderer) crash seketika (launch failed error 1002, FATAL
+        // "GPU process isn't usable"). Tanpa zygote, tiap child di-spawn
+        // lewat exec baru (Main → ExecuteProcess mengenali --type=).
+        commandLine.AppendSwitch("no-zygote");
+    }
+}
+
+/// <summary>Render process: definisikan window.Mdm* di tiap konteks JS.
+/// Satu MdmV8Handler per channel (nama channel disimpan di instance,
+/// karena Execute() hanya menerima nama fungsi "postMessage").</summary>
+public sealed class MdmRenderProcessHandler : CefRenderProcessHandler
+{
+    // Handler harus tetap hidup selama render process jalan.
+    private readonly MdmV8Handler[] _handlers = BrowserScripts.ChannelNames
+        .Select(c => new MdmV8Handler(c)).ToArray();
+
+    protected override void OnContextCreated(CefBrowser browser, CefFrame frame, CefV8Context context)
+    {
+        MdmDebug.Log($"V8 context created: frame={(frame.IsMain ? "main" : "sub")} {frame.Url}");
+        var global = context.GetGlobal();
+        for (var i = 0; i < BrowserScripts.ChannelNames.Length; i++)
+        {
+            var channel = BrowserScripts.ChannelNames[i];
+            var obj = CefV8Value.CreateObject(null, null);
+            var fn = CefV8Value.CreateFunction("postMessage", _handlers[i]);
+            obj.SetValue("postMessage", fn, CefV8PropertyAttribute.None);
+            global.SetValue(channel, obj, CefV8PropertyAttribute.None);
+        }
+    }
+}
+
+public sealed class MdmV8Handler : CefV8Handler
+{
+    private readonly string _channel;
+
+    public MdmV8Handler(string channel) => _channel = channel;
+
+    protected override bool Execute(string name, CefV8Value obj, CefV8Value[] arguments, out CefV8Value returnValue, out string exception)
+    {
+        returnValue = CefV8Value.CreateUndefined();
+        exception = null!;
+        if (arguments.Length == 0 || !arguments[0].IsString) return true;
+        var payload = arguments[0].GetStringValue();
+        var context = CefV8Context.GetCurrentContext();
+        var frame = context?.GetFrame();
+        if (frame == null) return true;
+        var msg = CefProcessMessage.Create(BrowserScripts.ProcessMessageName);
+        var args = msg.Arguments;
+        if (args == null) return true;
+        args.SetSize(2);
+        args.SetString(0, _channel);
+        args.SetString(1, payload);
+        frame.SendProcessMessage(CefProcessId.Browser, msg);
+        return true;
+    }
+}
+
+/// <summary>Task pembuatan browser — harus jalan di UI thread CEF.</summary>
+public sealed class CreateBrowserTask : CefTask
+{
+    private readonly CefWindowInfo _windowInfo;
+    private readonly CefClient _client;
+    private readonly CefBrowserSettings _settings;
+    private readonly string _url;
+
+    public CreateBrowserTask(CefWindowInfo windowInfo, CefClient client, CefBrowserSettings settings, string url)
+    {
+        _windowInfo = windowInfo;
+        _client = client;
+        _settings = settings;
+        _url = url;
+    }
+
+    protected override void Execute()
+    {
+        MdmDebug.Log("CreateBrowserTask.Execute (UI thread)");
+        CefBrowserHost.CreateBrowser(_windowInfo, _client, _settings, _url, null, null);
+    }
+}
+
+public sealed class MdmClient : CefClient
+{
+    private readonly CefBrowserView _view;
+    private readonly MdmRenderHandler _renderHandler;
+    private readonly MdmLoadHandler _loadHandler;
+    private readonly MdmLifeSpanHandler _lifeSpanHandler;
+
+    public event Action<string, string>? ChannelMessage;
+    public event Action<CefBrowser>? BrowserCreated;
+
+    public MdmClient(CefBrowserView view)
+    {
+        _view = view;
+        _renderHandler = new MdmRenderHandler(view);
+        _loadHandler = new MdmLoadHandler(view);
+        _lifeSpanHandler = new MdmLifeSpanHandler(b => BrowserCreated?.Invoke(b));
+    }
+
+    protected override CefRenderHandler GetRenderHandler() => _renderHandler;
+    protected override CefLoadHandler GetLoadHandler() => _loadHandler;
+    protected override CefLifeSpanHandler GetLifeSpanHandler() => _lifeSpanHandler;
+
+    protected override bool OnProcessMessageReceived(CefBrowser browser, CefFrame frame, CefProcessId sourceProcess, CefProcessMessage message)
+    {
+        var args = message.Arguments;
+        if (message.Name == BrowserScripts.ProcessMessageName && args != null && args.Count >= 2)
+        {
+            ChannelMessage?.Invoke(args.GetString(0), args.GetString(1));
+            return true;
+        }
+        return false;
+    }
+}
+
+public sealed class MdmRenderHandler : CefRenderHandler
+{
+    private readonly CefBrowserView _view;
+    private bool _paintLogged;
+
+    public MdmRenderHandler(CefBrowserView view) => _view = view;
+
+    protected override void GetViewRect(CefBrowser browser, out CefRectangle rect)
+    {
+        var (w, h) = _view.ViewSize;
+        rect = new CefRectangle { X = 0, Y = 0, Width = w, Height = h };
+    }
+
+    // Anggota abstrak CefRenderHandler lain yang tidak dipakai MDM:
+    // kembalikan nilai default / no-op supaya tidak merusak render.
+    protected override CefAccessibilityHandler? GetAccessibilityHandler() => null;
+
+    protected override bool GetScreenInfo(CefBrowser browser, CefScreenInfo screenInfo) => false;
+
+    protected override void OnAcceleratedPaint(CefBrowser browser, CefPaintElementType type, CefRectangle[] dirtyRects, IntPtr sharedHandle)
+    {
+        // Render akselerasi GPU tidak dipakai (software OSR) — abaikan.
+    }
+
+    protected override void OnScrollOffsetChanged(CefBrowser browser, double x, double y)
+    {
+    }
+
+    protected override void OnImeCompositionRangeChanged(CefBrowser browser, CefRange selectedRange, CefRectangle[] characterBounds)
+    {
+    }
+
+    protected override void OnPaint(CefBrowser browser, CefPaintElementType type, CefRectangle[] dirtyRects, IntPtr buffer, int width, int height)
+    {
+        if (!_paintLogged)
+        {
+            _paintLogged = true;
+            MdmDebug.Log($"first paint: type={type} {width}x{height}");
+        }
+        _view.SetPixels(type, buffer, width, height);
+    }
+
+    protected override void OnPopupShow(CefBrowser browser, bool show)
+    {
+        if (!show) _view.SetPopupRect(new CefRectangle(), false);
+    }
+
+    protected override void OnPopupSize(CefBrowser browser, CefRectangle rect) =>
+        _view.SetPopupRect(rect, true);
+}
+
+public sealed class MdmLoadHandler : CefLoadHandler
+{
+    private readonly CefBrowserView _view;
+
+    public MdmLoadHandler(CefBrowserView view) => _view = view;
+
+    protected override void OnLoadEnd(CefBrowser browser, CefFrame frame, int httpStatusCode)
+    {
+        if (!frame.IsMain) return;
+        MdmDebug.Log($"load end: {frame.Url} status={httpStatusCode}");
+        _view.InjectScripts(frame);
+        _view.NotifyAddress(frame.Url);
+    }
+
+    protected override void OnLoadError(CefBrowser browser, CefFrame frame, CefErrorCode errorCode, string errorText, string failedUrl)
+    {
+        if (!frame.IsMain) return;
+        MdmDebug.Log($"load error: {failedUrl} code={errorCode} {errorText}");
+    }
+
+    protected override void OnLoadingStateChange(CefBrowser browser, bool isLoading, bool canGoBack, bool canGoForward) =>
+        _view.NotifyLoading(isLoading, canGoBack, canGoForward);
+}
+
+public sealed class MdmLifeSpanHandler : CefLifeSpanHandler
+{
+    private readonly Action<CefBrowser> _onCreated;
+
+    public MdmLifeSpanHandler(Action<CefBrowser> onCreated) => _onCreated = onCreated;
+
+    protected override void OnAfterCreated(CefBrowser browser)
+    {
+        MdmDebug.Log($"browser created: id={browser.Identifier}");
+        _onCreated(browser);
+    }
+}

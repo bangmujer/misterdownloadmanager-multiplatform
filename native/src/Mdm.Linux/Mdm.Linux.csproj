@@ -1,7 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <OutputType>WinExe</OutputType>
+    <!-- Exe (bukan WinExe): di Linux WinExe = tanpa konsol, Console.Out
+         dibuang — MDM_DEBUG + log terminal tidak pernah terlihat. -->
+    <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -17,6 +19,15 @@
   <ItemGroup>
     <!-- GTK3 via GtkSharp; Adwaita-like look dari tema sistem -->
     <PackageReference Include="GtkSharp" Version="3.24.24.95" />
+    <!-- CEF 120 via CefGlue (managed bindings) + cef.redist.linux64 (native libcef) -->
+    <PackageReference Include="CefGlue.Common" Version="120.6099.215" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Shared browser JS (satu sumber di native/shared-js) — dicopy ke output -->
+    <Content Include="..\..\shared-js\*.js" Link="shared-js\%(Filename)%(Extension)">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
   </ItemGroup>
 
 </Project>
