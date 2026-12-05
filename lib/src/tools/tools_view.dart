@@ -1,10 +1,6 @@
 import 'package:flutter/material.dart';
 
 /// Tab Tools: pengaturan unduhan, catatan per layanan, dan info aplikasi.
-///
-/// v0.1.1 hanya mem-port inti MDM: browser + downloader + riwayat.
-/// Forensik, DRM, dan lewati timer dari MDM iOS belum di-port — itu
-/// diputuskan Ruslim per fitur, bukan diborong sekaligus.
 class ToolsView extends StatelessWidget {
   const ToolsView({
     super.key,
@@ -15,6 +11,9 @@ class ToolsView extends StatelessWidget {
     required this.onSavePrefs,
     required this.onClearHistory,
     required this.historyCount,
+    this.onOpenPasswords,
+    this.onOpenQrScanner,
+    this.onOpenUserscripts,
   });
 
   final TextEditingController ndusCtrl;
@@ -24,6 +23,9 @@ class ToolsView extends StatelessWidget {
   final VoidCallback onSavePrefs;
   final VoidCallback onClearHistory;
   final int historyCount;
+  final VoidCallback? onOpenPasswords;
+  final VoidCallback? onOpenQrScanner;
+  final VoidCallback? onOpenUserscripts;
 
   static const _platformNotes = <(String, String)>[
     (
@@ -154,6 +156,39 @@ class ToolsView extends StatelessWidget {
           onPressed: historyCount > 0 ? onClearHistory : null,
           icon: const Icon(Icons.delete_sweep),
           label: Text('Hapus semua riwayat ($historyCount)'),
+        ),
+        const SizedBox(height: 24),
+        const Text(
+          'Alat',
+          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.key),
+            title: const Text('Kata Sandi'),
+            subtitle: const Text('Simpan + isi otomatis di browser.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: onOpenPasswords,
+          ),
+        ),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.qr_code_scanner),
+            title: const Text('Pindai QR'),
+            subtitle: const Text('Kamera atau gambar — buka link-nya.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: onOpenQrScanner,
+          ),
+        ),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.code),
+            title: const Text('Userscript'),
+            subtitle: const Text('Saklar script + impor file .js.'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: onOpenUserscripts,
+          ),
         ),
         const SizedBox(height: 24),
         const Text(
