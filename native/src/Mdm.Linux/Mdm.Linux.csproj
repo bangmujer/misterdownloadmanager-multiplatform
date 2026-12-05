@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>MisterDownloadManager</AssemblyName>
+    <RootNamespace>Mdm.Linux</RootNamespace>
+    <Version>0.4.0</Version>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Mdm.Core\Mdm.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- GTK3 via GtkSharp; Adwaita-like look dari tema sistem -->
+    <PackageReference Include="GtkSharp" Version="3.24.24.95" />
+  </ItemGroup>
+
+</Project>
