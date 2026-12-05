@@ -64,6 +64,25 @@ String sanitizeName(String name) {
   return n;
 }
 
+/// Path target unik di folder unduhan untuk [name]
+/// (tambah " (n)" bila nama sudah dipakai).
+Future<String> uniqueTargetPath(String name) async {
+  final dir = await downloadDir();
+  var target = File('${dir.path}/$name');
+  var n = 1;
+  while (await target.exists()) {
+    final base = name.contains('.')
+        ? name.substring(0, name.lastIndexOf('.'))
+        : name;
+    final ext = name.contains('.')
+        ? name.substring(name.lastIndexOf('.'))
+        : '';
+    target = File('${dir.path}/$base ($n)$ext');
+    n++;
+  }
+  return target.path;
+}
+
 Future<File> _historyFile() async {
   final docs = await getApplicationDocumentsDirectory();
   return File('${docs.path}/finallink_history.json');
@@ -110,13 +129,13 @@ const _ua = 'FinalLink/1.0';
 
 /// 1-byte Range probe (pola MDM): reveals total size + resume support
 /// without downloading anything.
-class _Probe {
-  _Probe(this.total, this.acceptRanges);
+class Probe {
+  Probe(this.total, this.acceptRanges);
   final int total;
   final bool acceptRanges;
 }
 
-Future<_Probe?> _probe(String url) async {
+Future<Probe?> probeUrl(String url) async {
   try {
     final dio = Dio(
       BaseOptions(
@@ -141,7 +160,7 @@ Future<_Probe?> _probe(String url) async {
             .contains('bytes') ||
         resp.statusCode == 206;
     if (total <= 0) return null;
-    return _Probe(total, accept);
+    return Probe(total, accept);
   } catch (_) {
     return null;
   }
@@ -264,6 +283,55 @@ Future<void> _downloadChunked(
   onProgress(total, total);
 }
 
+/// Lanjutkan unduhan yang terhenti: GET Range bytes=received- lalu
+/// tempel (append) ke file parsial. Kalau server mengabaikan Range
+/// (200, bukan 206), mulai ulang dari 0.
+Future<void> resumeDownload(
+  String url,
+  String path,
+  int received,
+  int total,
+  void Function(int received, int total) onProgress,
+  CancelToken? cancelToken,
+) async {
+  final client = HttpClient();
+  client.userAgent = _ua;
+  try {
+    final req = await client.getUrl(Uri.parse(url));
+    req.headers.set('Range', 'bytes=$received-');
+    final resp = await req.close();
+    if (resp.statusCode != 206 && resp.statusCode != 200) {
+      await resp.drain<List<int>>([]);
+      throw HttpException('HTTP ${resp.statusCode}');
+    }
+    // Server mengabaikan Range: mulai ulang dari 0.
+    var start = received;
+    if (resp.statusCode == 200 && received > 0) start = 0;
+    final file = File(path);
+    final handle = await file.open(
+      mode: start == 0 ? FileMode.write : FileMode.append,
+    );
+    var landed = start;
+    try {
+      await for (final chunk in resp) {
+        if (cancelToken?.isCancelled == true) {
+          throw DioException(
+            requestOptions: RequestOptions(),
+            type: DioExceptionType.cancel,
+          );
+        }
+        await handle.writeFrom(chunk);
+        landed += chunk.length;
+        onProgress(landed, total);
+      }
+    } finally {
+      await handle.close();
+    }
+  } finally {
+    client.close(force: true);
+  }
+}
+
 Future<void> _downloadSingle(
   String url,
   String path,
@@ -294,26 +362,17 @@ Future<String> downloadCandidate(
   required void Function(int received, int total) onProgress,
   CancelToken? cancelToken,
   int connections = 32,
+  String? targetPath,
 }) async {
-  final dir = await downloadDir();
   var name = sanitizeName(c.title);
   if (!name.toLowerCase().endsWith('.${c.ext.toLowerCase()}') &&
       c.ext.isNotEmpty &&
       c.ext != 'bin') {
     name = '$name.${c.ext}';
   }
-  var target = File('${dir.path}/$name');
-  var n = 1;
-  while (await target.exists()) {
-    final base = name.contains('.')
-        ? name.substring(0, name.lastIndexOf('.'))
-        : name;
-    final ext = name.contains('.')
-        ? name.substring(name.lastIndexOf('.'))
-        : '';
-    target = File('${dir.path}/$base ($n)$ext');
-    n++;
-  }
+  var target = targetPath != null
+      ? File(targetPath)
+      : File(await uniqueTargetPath(name));
 
   if (c.isMegaEncrypted && c.megaLink != null) {
     final encFile = File('${target.path}.enc');
@@ -321,7 +380,7 @@ Future<String> downloadCandidate(
     await megaDecryptFile(encFile, target, c.megaLink!.key);
     await encFile.delete();
   } else {
-    final probe = await _probe(c.url);
+    final probe = await probeUrl(c.url);
     final canChunk = probe != null &&
         probe.acceptRanges &&
         probe.total >= 2 * 1024 * 1024;
