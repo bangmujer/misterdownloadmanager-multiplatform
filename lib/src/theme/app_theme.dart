@@ -31,7 +31,7 @@ class AppTheme {
       seedColor: Colors.teal,
       brightness: Brightness.dark,
     ),
-      ),
+        );
 
   /// iOS — Cupertino: light, biru sistem, AppBar rata tanpa elevasi.
   static final ThemeData _ios = ThemeData.light().copyWith(
