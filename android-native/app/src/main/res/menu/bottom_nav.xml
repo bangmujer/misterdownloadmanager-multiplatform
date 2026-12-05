@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/nav_browser" android:title="Browser" android:icon="@android:drawable/ic_menu_search" />
+    <item android:id="@+id/nav_downloads" android:title="Unduh" android:icon="@android:drawable/stat_sys_download" />
+    <item android:id="@+id/nav_history" android:title="Riwayat" android:icon="@android:drawable/ic_menu_recent_history" />
+    <item android:id="@+id/nav_music" android:title="Musik" android:icon="@android:drawable/ic_media_play" />
+    <item android:id="@+id/nav_ai" android:title="AI" android:icon="@android:drawable/ic_dialog_info" />
+    <item android:id="@+id/nav_tools" android:title="Tools" android:icon="@android:drawable/ic_menu_preferences" />
+</menu>
