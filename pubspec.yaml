@@ -2,7 +2,7 @@ name: misterdownloadmanager
 description: "Mister Download Manager — multiplatform port (Android, Windows, Linux) in Flutter. Browser + downloader (YouTube, MEGA, Terabox, short-link resolver) + download history."
 publish_to: 'none'
 
-version: 0.2.0+1
+version: 0.3.0+1
 
 environment:
   sdk: ^3.13.5
@@ -34,6 +34,9 @@ dependencies:
   mobile_scanner: ^6.0.5
   dtorrent_task: ^0.4.1
   dtorrent_parser: ^1.0.9
+  webview_windows: ^0.4.0
+  flutter_chromium_webview: ^0.5.10
+  media_kit_libs_video: ^1.0.7
 
 dependency_overrides:
   # dtorrent_task 0.4.1 (latest) pins mime ^1.0.4, but share_plus 13.x

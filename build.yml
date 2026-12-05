@@ -1,0 +1,156 @@
+name: "MDM multiplatform"
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: mdm-multiplatform
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter test
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter build windows --release
+      - run: choco install innosetup -y
+      - run: iscc windows/installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-windows
+          path: windows/installer-out/MisterDownloadManager-Windows-Setup.exe
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libstdc++-12-dev libsecret-1-dev libasound2-dev libpulse-dev libmpv-dev libepoxy-dev
+          # libmpv-dev + libepoxy-dev: media_kit_video plugin CMake butuh
+          # pkg-config mpv/epoxy saat compile (runtime libmpv dibundel oleh
+          # media_kit_libs_video); tanpa ini build Linux gagal di CMake.
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.47.7"
+          channel: stable
+      - run: flutter pub get
+      - run: flutter analyze --no-fatal-infos
+      - run: flutter build linux --release
+      - run: |
+          VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          PKG=deb-pkg
+          rm -rf $PKG
+          mkdir -p $PKG/DEBIAN $PKG/usr/lib/misterdownloadmanager $PKG/usr/bin $PKG/usr/share/applications $PKG/usr/share/icons/hicolor/512x512/apps
+          cp -r build/linux/x64/release/bundle/* $PKG/usr/lib/misterdownloadmanager/
+          ln -sf /usr/lib/misterdownloadmanager/misterdownloadmanager $PKG/usr/bin/misterdownloadmanager
+          cp linux/misterdownloadmanager.desktop $PKG/usr/share/applications/misterdownloadmanager.desktop
+          cp linux/app_icon.png $PKG/usr/share/icons/hicolor/512x512/apps/misterdownloadmanager.png 2>/dev/null || echo "no app icon yet, skipping"
+          cat > $PKG/DEBIAN/control <<EOF
+          Package: misterdownloadmanager
+          Version: $VER
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Bang Mujer <bangmujer@users.noreply.github.com>
+          Depends: libgtk-3-0, libsecret-1-0, libmpv2
+          Description: Mister Download Manager — multiplatform port
+           Browser + downloader (YouTube, MEGA, Terabox, sosial via
+           Cobalt, cloud, short-link resolver) + riwayat unduhan.
+          EOF
+          dpkg-deb --build $PKG MisterDownloadManager-linux.deb
+          ls -lh MisterDownloadManager-linux.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-linux
+          path: MisterDownloadManager-linux.deb
+
+  publish:
+    needs: [build-apk, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: version
+        run: |
+          VER=$(grep '^version:' pubspec.yaml | awk '{print $2}' | cut -d'+' -f1)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          case "$VER" in
+            *-* ) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            * ) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+          PREV=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^v$VER$" | head -1 || true)
+          echo "prev_tag=$PREV" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdm-apk
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdm-windows
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: mdm-linux
+          path: dist
+      - run: |
+          mv dist/app-release.apk dist/MisterDownloadManager.apk
+          ls -la dist
+      # Standard release notes (see .github/scripts/make-release-body.sh):
+      # What's New / Improvements / Bug Fixes come from CHANGELOG.md,
+      # Downloads list the real assets, Full Changelog compares tags.
+      - run: |
+          bash .github/scripts/make-release-body.sh "v${{ steps.version.outputs.version }}" "${{ steps.version.outputs.version }}" "${{ steps.version.outputs.prev_tag }}" "${{ steps.version.outputs.prerelease }}" > body-v.md
+          bash .github/scripts/make-release-body.sh "latest" "${{ steps.version.outputs.version }}" "${{ steps.version.outputs.prev_tag }}" "${{ steps.version.outputs.prerelease }}" > body-latest.md
+          cat body-v.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: "Mister Download Manager v${{ steps.version.outputs.version }}"
+          body_path: body-v.md
+          prerelease: ${{ steps.version.outputs.prerelease }}
+          files: |
+            dist/MisterDownloadManager.apk
+            dist/MisterDownloadManager-Windows-Setup.exe
+            dist/MisterDownloadManager-linux.deb
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Mister Download Manager latest"
+          body_path: body-latest.md
+          files: |
+            dist/MisterDownloadManager.apk
+            dist/MisterDownloadManager-Windows-Setup.exe
+            dist/MisterDownloadManager-linux.deb
