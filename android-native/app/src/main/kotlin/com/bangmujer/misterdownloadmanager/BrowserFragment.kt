@@ -27,6 +27,18 @@ class BrowserFragment : Fragment() {
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
         webView.settings.mediaPlaybackRequiresUserGesture = false
+        // Bridge JS → Kotlin (MdmLog/MdmMedia/MdmShare) + skrip bersama MDM.
+        MdmJsBridge.attach(
+            webView,
+            onLog = { /* log halaman — dibuang di UI */ },
+            onMedia = { json ->
+                binding.addressBar.hint = "Media: $json"
+            },
+            onShare = { json ->
+                binding.addressBar.hint = "Share Terabox: $json"
+            }
+        )
+        val injectionScript = MdmJsBridge.buildInjectionScript(requireContext())
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView, request: WebResourceRequest
@@ -38,6 +50,13 @@ class BrowserFragment : Fragment() {
             override fun onPageFinished(view: WebView, url: String) {
                 binding.addressBar.setText(url)
                 binding.progressBar.visibility = View.GONE
+                // Konteks JS dibuat ulang tiap navigasi — injeksikan lagi.
+                // Skrip menjaga diri dengan flag window.__mdm* per halaman.
+                try {
+                    MdmJsBridge.inject(view, injectionScript)
+                } catch (_: Exception) {
+                    // shared-js tidak ikut ter-copy: halaman tetap tampil.
+                }
             }
         }
         webView.webChromeClient = object : WebChromeClient() {
