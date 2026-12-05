@@ -1,4 +1,4 @@
-<img src="linux/app_icon.png" width="128" alt="Mister Download Manager">
+<img src="assets/logo.png" width="128" alt="Mister Download Manager">
 
 # Mister Download Manager — Multiplatform
 
@@ -8,11 +8,11 @@ Port multiplatform (Android, Windows, Linux) dari [MDM iOS](https://github.com/b
 
 ## Platform
 
-| Platform | Status v0.1.0 |
-| --- | --- |
-| Android | APK (debug + release via CI) |
-| Windows | Setup .exe — Inno Setup (via CI) |
-| Linux | .deb amd64 (via CI) |
+| Platform | Logo | Status v0.1.1 |
+| --- | --- | --- |
+| Android | <img src="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="32"> | APK (debug + release via CI) |
+| Windows | <img src="assets/logo-windows.png" width="32"> | Setup .exe — Inno Setup (via CI) |
+| Linux | <img src="linux/app_icon.png" width="32"> | .deb amd64 (via CI) |
 
 ## Install
 
