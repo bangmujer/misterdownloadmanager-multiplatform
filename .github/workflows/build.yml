@@ -89,7 +89,7 @@ jobs:
           path: MisterDownloadManager-linux.deb
 
   publish:
-        needs: [build-apk, build-windows, build-linux]
+    needs: [build-apk, build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
