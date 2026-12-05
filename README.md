@@ -8,6 +8,8 @@
 
 A Flutter port of [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios) (Swift) — one codebase, three platforms. Browser + downloader + download history. iOS and macOS are not built in this repo; they have their own Swift app in [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios).
 
+> **v0.4.0 — going native:** all three platforms are being rewritten as native apps in this same repo, and Flutter is retired once they reach parity: **Windows** = C# WPF (.NET 8) + Chromium via CefSharp, **Linux** = C# GtkSharp (GTK 3) + CEF sharing the same C# core library as Windows, **Android** = Kotlin + system WebView (Chromium). The Flutter code stays in the repo and its builds keep shipping until the native apps are green in CI.
+
 ## Overview
 
 Paste any link and download it: YouTube, MEGA, Terabox, Facebook / Instagram / Threads / X / TikTok (via Cobalt), Dropbox, Google Drive, MediaFire, PixelDrain, GoFile, short links, torrents, debrid services, and direct files. Downloads run in a queue with pause/resume, up to 3 at once, split into 8–60 parallel connections.

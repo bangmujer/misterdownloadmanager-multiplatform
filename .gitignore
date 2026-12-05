@@ -46,3 +46,14 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# .NET native apps
+**/bin/
+**/obj/
+*.user
+*.suo
+
+# Android native app
+android-native/.gradle/
+android-native/app/build/
+android-native/local.properties

@@ -1,5 +1,17 @@
 # Changelog — Mister Download Manager (multiplatform)
 
+## 0.4.0
+
+### Added
+- Native apps (scaffold, v0.4.0): Windows C# WPF (.NET 8) with a real Chromium browser tab (CefSharp.Wpf.NETCore 156.0.300) + 6-tab Fluent-style shell; Linux C# GtkSharp (GTK 3) shell with the same 6 tabs + Adwaita header bar; Android Kotlin shell with a Chromium WebView browser tab (address bar, back/forward, progress) + bottom navigation. Shared C# core library `Mdm.Core` with the multi-connection download engine (Range probe, 8–60 connections, 1 MB segments, retry-once per empty segment) used by Windows and Linux.
+- Docs: README migration notice + this changelog entry in the same push.
+
+### Changed
+- The Flutter Windows/Linux builds keep shipping until the native apps are green in CI; then the release switches to the native artifacts.
+
+### Fixed
+- CefSharp API facts (verified against the 156.0.300 assemblies + CefSharp source): each UI binding ships its OWN `CefSettings` class — WPF uses `CefSharp.Wpf.CefSettings` (`using CefSharp.Wpf;`), not `CefSharp.CefSettings`. `Cef.IsInitialized` is `bool?` — test with `!= true`. CefSharp requires `PlatformTarget x64` (AnyCPU is rejected by its .targets). Building the WPF project on Linux needs `<EnableWindowsTargeting>true</EnableWindowsTargeting>`.
+
 ## 0.3.0
 
 ### Added
