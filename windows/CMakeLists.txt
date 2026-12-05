@@ -31,6 +31,11 @@ set(CMAKE_CXX_FLAGS_PROFILE "${CMAKE_CXX_FLAGS_RELEASE}")
 
 # Use Unicode for all projects.
 add_definitions(-DUNICODE -D_UNICODE)
+# MSVC 14.44+ (VS 2022 17.14 / VS 18) turns <experimental/coroutine> into a
+# hard error (STL1011) — webview_windows 0.4.0 still uses it via WIL/C++/WinRT
+# with /await. Silence the deprecation until the plugin migrates to C++20
+# <coroutine>; applies to plugin targets added below (generated_plugins.cmake).
+add_compile_definitions(__SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
 
 # Compilation settings that should be applied to most targets.
 #
