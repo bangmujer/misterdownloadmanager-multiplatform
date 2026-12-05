@@ -4,7 +4,7 @@ Every feature below is implemented in the code. Anything not listed here is not 
 
 ## Browser
 
-- WebView on Android (webview_flutter). On Windows/Linux the tab is an address bar + link sender until a desktop WebView engine lands (see LIMITATIONS.md).
+- WebView on Android (webview_flutter), Windows (WebView2), Linux (CEF 149) — one controller abstraction, same userscripts and JS channels on all three (Linux bridges JS→Dart through a loopback HTTP server because CEF rejects wildcard channel origins).
 - Safari-style collapsing bottom chrome: full bar (64px) collapses to a host pill (44px) on scroll down, expands on scroll up / top / address focus.
 - Address pill (Via-style): tap the pill to open the address field with the whole URL selected.
 - "Unduh link ini" sends the current page URL to the Unduh tab resolver.
@@ -12,7 +12,7 @@ Every feature below is implemented in the code. Anything not listed here is not 
 - Lift script: keeps bottom bars, dialogs, and drawers reachable above the chrome; docked bottom sheets are never lifted (v1.1.11); MediaFire empty bars are not lifted; general hide guard refuses root containers and real-content containers (v1.1.10); Terabox video/player containers are never hidden (v1.1.12).
 - Userscripts: Gallery Unlock (open the gallery instead of the camera for file inputs; optional JPEG ±1600px compression with EXIF stripped), AdBlock (element hiding), timer bypass (countdown overlays, Skip/Continue), Terabox cleanup + floating "Unduh di MDM" button on Terabox share pages.
 - Browser AI panel: ask about the current page (page text up to 4000 chars as context).
-- Password autofill from the password manager; web forensics sheet; page-source download.
+- Password autofill from the password manager; web forensics sheet (with live network recorder); page-source download; save page offline; WiFi file sharing.
 
 ## Downloads
 
@@ -36,9 +36,9 @@ Every feature below is implemented in the code. Anything not listed here is not 
 
 ## Media & Music
 
-- Player (mpv via media_kit): full-screen video or audio, seek slider, volume, previous/next, auto-advance.
+- Player (mpv via media_kit): full-screen video or audio, seek slider, volume, previous/next, auto-advance, shuffle + repeat (off/all/one).
 - Mini player bar above the tab bar while something plays.
-- Music tab: audio files from history + the download folder, Spotify-style list, now-playing card.
+- Music tab: audio files from history + the download folder, Spotify-style list, now-playing card, MP3 artwork (ID3v2 APIC).
 
 ## AI
 
@@ -50,7 +50,9 @@ Every feature below is implemented in the code. Anything not listed here is not 
 
 - Password manager: encrypted on-device, add/edit/delete/search, copy, generate 16-char passwords, browser autofill.
 - QR scanner: camera (mobile) or image file (all platforms), URLs open in the browser.
-- Web forensics (subset): page info, HTTP headers, cookies, scripts, localStorage keys, fingerprint probes (canvas, WebGL, plugins, hardware).
+- Web forensics: page info, HTTP headers, cookies, scripts, localStorage keys, fingerprint probes (canvas, WebGL, plugins, hardware) — plus a live recorder (fetch/XHR, WebSocket, crypto.subtle, EME/DRM, JWT, m3u8 keys), API endpoint grouping, storage snapshot + diff, secret scanning, HAR / cURL / JSON / HTML export.
+- WiFi file sharing: serve the Downloads folder over LAN (QR + URL, per-start pairing token).
+- Save page offline: full page + resources as index.html + ZIP.
 - Userscript manager: toggle built-in scripts, import .js files.
 - Settings: connection count, Terabox `ndus` cookie, Cobalt instance, clear history.
 

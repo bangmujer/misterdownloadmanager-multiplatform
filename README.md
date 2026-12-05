@@ -14,7 +14,7 @@ Paste any link and download it: YouTube, MEGA, Terabox, Facebook / Instagram / T
 
 ## Key Features
 
-- **Browser** — full WebView on Android (Safari-style collapsing bottom chrome, host pill, floating DevTools + media buttons), userscripts (Gallery Unlock, AdBlock, timer bypass, Terabox cleanup + "Unduh di MDM" share button), lift script that keeps bottom bars and dialogs reachable, AI panel to ask about the current page.
+- **Browser** — full WebView everywhere: Android (webview_flutter), Windows (WebView2), Linux (CEF). Safari-style collapsing bottom chrome, host pill, floating DevTools + media buttons, userscripts (Gallery Unlock, AdBlock, timer bypass with 3 modes, Terabox cleanup + "Unduh di MDM" share button), lift script that keeps bottom bars and dialogs reachable, AI panel to ask about the current page.
 - **Downloads** — queue with pause/resume and persistence, multi-connection downloads, MEGA files + folders (AES-128-CTR, fixed key unmerge), Terabox browsing, torrents (.torrent + magnet, DHT metadata), 5 debrid services, archive extraction (ZIP/TAR/TAR.GZ), YouTube search (Video | Music) with auto-merge of video+audio via ffmpeg.
 - **Media & Music** — video/audio player (mpv), Spotify-style Music tab, mini player bar, My Files (browse the download folder, play, share, delete).
 - **AI** — OpenAI-compatible chat (bring your own key), saved sessions, one image/file attachment per question (photos downscaled to JPEG ≤1600px, EXIF stripped), voice input, token usage shown.
@@ -66,7 +66,7 @@ CI builds all three on every push to `main` (Flutter 3.47.7) and publishes `v<ve
 
 ## Limitations
 
-Honest limits, not missing features: no desktop WebView engine yet on Windows/Linux (the browser tab is an address bar + link sender there); AdBlock in the WebView hides elements only (no network-level blocking); Chrome-extension install on Windows waits for the WebView2 engine; YouTube high-quality video needs ffmpeg to merge video+audio; some YouTube requests may ask for bot verification (PoToken). Full list: [LIMITATIONS.md](LIMITATIONS.md).
+Honest limits, not missing features: AdBlock in the WebView hides elements only (no network-level blocking); on Linux the WebView has no JS return values and early page fetches can escape the forensics recorder (see LIMITATIONS.md); Chrome-extension install on Windows waits for a custom WebView2 plugin; YouTube high-quality video needs ffmpeg to merge video+audio; some YouTube requests may ask for bot verification (PoToken). Full list: [LIMITATIONS.md](LIMITATIONS.md).
 
 ## Privacy & Security
 

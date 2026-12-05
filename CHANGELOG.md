@@ -1,5 +1,28 @@
 # Changelog — Mister Download Manager (multiplatform)
 
+## 0.3.0
+
+### Added
+- Desktop WebView engines: Windows uses real WebView2 (Edge Chromium) and Linux uses CEF 149, so the Browser tab is a full browser on desktop — no more "open in external browser" fallback. One `MdmWebController` abstraction serves webview_flutter (Android), WebView2 (Windows), and CEF (Linux); the app starts the desktop engines before `runApp`. CEF cannot use a wildcard JavaScript channel origin, so Linux bridges JS→Dart through a tiny loopback HTTP server on 127.0.0.1 (POST + Private Network Access header); Windows posts through `window.chrome.webview.postMessage`.
+- Liquid Glass + 92vh dialogs (v1.1.12): GitHub Overlay dialogs stretch to 92vh with a frosted-glass style (dark/light aware, blur 24px + saturate 1.6), and docked sheets are no longer lifted past 96% of viewport height.
+- Generic stream detection (v1.0.93): any site's `.m3u8`/`.mp4`/`.mov`/`.m4v` links (og:video / twitter:player:stream metas + script scans) get an in-page video player injected, with ad-domain filtering and Terabox hosts skipped.
+- Timer bypass, full port (v1.0.75): three modes — virtual clock (wraps Date/performance.now/timers ×50 while an episode is armed), resolver (shrinks intervals/timeouts to 20–25ms + unlocks hidden UI), or both — plus optional auto-click "Get Link" (one click per episode, 60s window). Mode + auto-click are set in Browser settings. Fully generic — no per-provider matchers exist in the iOS source.
+- Music: shuffle + repeat (off → all → one) in the player and Music tab; MP3 artwork (ID3v2 APIC) shown in the player and song rows.
+- YouTube: codec labels (H.264 / VP9 / AV1 / AAC / Opus / Vorbis) on every stream row, H.264-first ordering, and one row per resolution (duplicates removed, preferring H.264 then higher bitrate).
+- WiFi file sharing (FileSharingView): a LAN file server over the Downloads folder with a QR code + URL, a fresh 8-hex pairing token per start, token required on every request (403 otherwise), file download + delete, path-traversal guard; stops when the app goes to background.
+- Offline web source (v1.0.94): "Simpan halaman offline" downloads the page plus its resources (max 200 files / 100 MB total / 20 MB per file), rewrites links to local files, and saves an index.html + ZIP.
+- Forensics recorder + power tools (v1.0.95–1.0.99, DRM v1.1.0): records fetch/XHR (with JWT sniffing + m3u8 `#EXT-X-KEY` peek), WebSocket frames, crypto.subtle operations (algorithm names only, never key material), and EME/DRM events; the forensics sheet adds live network recording, API endpoint grouping, JWT payload view, DRM section, storage snapshot + diff, secret scanning (masked hits), and HAR / cURL / JSON / HTML export. Power tools: download the playing video (direct file, or HLS → MP4 via ffmpeg when available), download all images as a ZIP (max 100 URLs / 100 MB), export the current session (URL + history + cookies) as JSON.
+- Media playback actually works now: `media_kit_libs_video` added — without it, media_kit had no mpv backend on any platform and the player could not play anything (the v0.2.0 APK shipped without it; playback was never tested on a real device). Linux runtime needs system `libmpv2` (declared in the .deb Depends); CI installs `libmpv-dev` + `libepoxy-dev` for the Linux build.
+
+### Changed
+- Linux build dependencies: `clang cmake ninja-build pkg-config libpulse-dev libmpv-dev libepoxy-dev` added to the build-linux job (CEF + media_kit_video plugin requirements).
+- Linux .deb now declares `Depends: libgtk-3-0, libsecret-1-0, libmpv2`.
+- LIMITATIONS.md: new honest notes for the desktop engines (Linux has no JS return values, early page fetches can escape the recorder, no cookies exposed on desktop) and the timer bypass (no captcha, no per-provider matchers).
+
+### Fixed
+- Desktop WebView shim syntax: the minified `mk()` bridge had an unbalanced brace that made both shims invalid JavaScript; rewritten in readable form and covered by a Node harness (4/4).
+- Linux build: first attempt failed at CMake because `media_kit_video_plugin` links `PkgConfig::mpv` — fixed by installing `libmpv-dev` + `libepoxy-dev`.
+
 ## 0.2.0
 
 ### Added
