@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 /// Tab Tools: pengaturan unduhan, catatan per layanan, dan info aplikasi.
 ///
-/// v0.1.0 hanya mem-port inti MDM: browser + downloader + riwayat.
+/// v0.1.1 hanya mem-port inti MDM: browser + downloader + riwayat.
 /// Forensik, DRM, dan lewati timer dari MDM iOS belum di-port — itu
 /// diputuskan Ruslim per fitur, bukan diborong sekaligus.
 class ToolsView extends StatelessWidget {
@@ -162,7 +162,7 @@ class ToolsView extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         const Text(
-          'Mister Download Manager v0.1.0 — port multiplatform (Android, '
+          'Mister Download Manager v0.1.1 — port multiplatform (Android, '
           'Linux, Windows, iOS, macOS) dari MDM iOS (Swift/SwiftUI).\n\n'
           'Yang sudah ada: browser + downloader (YouTube, MEGA, Terabox, '
           'sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan.\n\n'
