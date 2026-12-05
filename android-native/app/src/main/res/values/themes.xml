@@ -1,0 +1,5 @@
+<resources>
+    <style name="Theme.Mdm" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">#0078D4</item>
+    </style>
+</resources>
