@@ -94,6 +94,50 @@ jobs:
           name: mdm-linux
           path: MisterDownloadManager-linux.deb
 
+  # ---- Native apps (v0.4.0): build-only, belum masuk rilis ----
+  # Flutter Windows/Linux tetap yang dirilis sampai job native hijau.
+  build-windows-native:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - run: dotnet build native/Mdm.sln -c Release --nologo
+      - run: dotnet publish native/src/Mdm.Windows/Mdm.Windows.csproj -c Release -r win-x64 --self-contained true -o publish-windows-native --nologo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-windows-native
+          path: publish-windows-native
+
+  build-linux-native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - run: dotnet build native/src/Mdm.Linux/Mdm.Linux.csproj -c Release --nologo
+      - run: dotnet publish native/src/Mdm.Linux/Mdm.Linux.csproj -c Release -r linux-x64 --self-contained true -o publish-linux-native --nologo
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-linux-native
+          path: publish-linux-native
+
+  build-android-native:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: cd android-native && bash gradlew assembleDebug --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-android-native
+          path: android-native/app/build/outputs/apk/debug/app-debug.apk
+
   publish:
     needs: [build-apk, build-windows, build-linux]
     runs-on: ubuntu-latest
