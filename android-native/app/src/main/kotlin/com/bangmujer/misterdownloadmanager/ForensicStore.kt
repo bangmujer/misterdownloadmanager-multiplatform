@@ -260,7 +260,7 @@ object ForensicStore {
         }
         val log = JSONObject()
         log.put("version", "1.2")
-        log.put("creator", JSONObject().put("name", "MDM").put("version", "0.5.0"))
+        log.put("creator", JSONObject().put("name", "MDM").put("version", "0.6.0"))
         log.put("entries", entries)
         return JSONObject().put("log", log)
     }

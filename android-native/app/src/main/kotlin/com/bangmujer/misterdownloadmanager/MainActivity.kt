@@ -64,6 +64,9 @@ class MainActivity : AppCompatActivity() {
     fun browserFragment(): BrowserFragment? =
         tabFragments[R.id.nav_browser] as? BrowserFragment
 
+    /** URL halaman browser saat ini (untuk alat AI page_info, v0.6.0). */
+    fun currentBrowserUrl(): String = browserFragment()?.currentUrl ?: ""
+
     /** Fragmen Unduh yang sedang hidup (untuk fokus kotak Tempel Link). */
     fun downloadsFragment(): DownloadsFragment? =
         tabFragments[R.id.nav_downloads] as? DownloadsFragment

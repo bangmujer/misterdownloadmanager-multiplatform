@@ -36,7 +36,10 @@ data class Candidate(
     val url: String,
     val size: Long = 0,
     val megaLink: MegaLink? = null,
-    val isMegaEncrypted: Boolean = false
+    val isMegaEncrypted: Boolean = false,
+    /** URL audio pasangan (v0.6.0: merge video-only + audio). */
+    val audioUrl: String? = null,
+    val isVideoOnly: Boolean = false
 )
 
 data class ResolveResult(
@@ -186,7 +189,10 @@ object LinkResolver {
                 val list = YoutubeClient.candidates(finalUrl)
                 return ResolveResult(
                     original, finalUrl, chain, platform,
-                    list.map { Candidate(it.title, it.quality, it.ext, it.url, it.size) }
+                    list.map {
+                        Candidate(it.title, it.quality, it.ext, it.url, it.size,
+                            audioUrl = it.audioUrl, isVideoOnly = it.isVideoOnly)
+                    }
                 )
             }
             DlPlatform.MEGA -> {

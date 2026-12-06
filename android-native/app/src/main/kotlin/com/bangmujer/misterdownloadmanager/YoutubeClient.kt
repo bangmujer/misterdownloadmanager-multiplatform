@@ -10,7 +10,10 @@ data class YoutubeCandidate(
     val quality: String,
     val ext: String,
     val url: String,
-    val size: Long
+    val size: Long,
+    /** URL audio terbaik untuk dipasangkan (v0.6.0: merge video-only + audio jadi satu MP4). */
+    val audioUrl: String? = null,
+    val isVideoOnly: Boolean = false
 )
 
 /**
@@ -112,6 +115,37 @@ object YoutubeClient {
                     bestAudio.optString("contentLength", "0").toLongOrNull() ?: 0
                 )
             )
+            // v0.6.0: video-only (di atas 720p) dipasangkan dengan audio terbaik —
+            // UI mengantre keduanya sebagai merge pair (MediaMuxer → satu MP4).
+            val videoOnly = ArrayList<JSONObject>()
+            if (adaptive != null) {
+                for (i in 0 until adaptive.length()) {
+                    val v = adaptive.getJSONObject(i)
+                    val mime = v.optString("mimeType", "")
+                    if (!mime.startsWith("video/")) continue
+                    if (v.optString("url", "").isEmpty()) continue
+                    if (v.optInt("height", 0) <= 720) continue
+                    videoOnly.add(v)
+                }
+            }
+            videoOnly.sortWith(
+                compareByDescending<JSONObject> { it.optString("mimeType", "").contains("avc1") }
+                    .thenByDescending { it.optInt("height", 0) }
+                    .thenByDescending { it.optInt("fps", 0) }
+            )
+            for (v in videoOnly.take(3)) {
+                val label = v.optString("qualityLabel", "${v.optInt("height", 0)}p")
+                out.add(
+                    YoutubeCandidate(
+                        title, "$label (video-only, digabung audio)",
+                        extFromMime(v.optString("mimeType", "video/mp4")),
+                        v.optString("url", ""),
+                        v.optString("contentLength", "0").toLongOrNull() ?: 0,
+                        audioUrl = bestAudio.optString("url", ""),
+                        isVideoOnly = true
+                    )
+                )
+            }
         }
         if (out.isEmpty()) throw IllegalStateException("Tidak ada stream yang bisa diunduh.")
         return out

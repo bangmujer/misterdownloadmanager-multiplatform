@@ -32,15 +32,67 @@ class AiFragment : Fragment() {
     private var sessions: MutableList<AiSession> = mutableListOf()
     private var current: AiSession? = null
     private var attachment: AiAttachment? = null
+    /** Teks lampiran video/ZIP (v0.6.0): transkrip video / isi teks ZIP, dikirim bersama pesan. */
+    private var attachmentText: String? = null
     private var busy = false
+    private var speechRecognizer: android.speech.SpeechRecognizer? = null
+    private var listening = false
+
+    private val requestMicPermission = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startListening() else Toast.makeText(
+            requireContext(), "Izin mikrofon dibutuhkan untuk input suara.", Toast.LENGTH_SHORT
+        ).show()
+    }
 
     private val pickFile = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@registerForActivityResult
         try {
             val file = copyToTemp(uri)
-            attachment = AiAttachment.prepare(file)
-            binding.attachmentName.text = "📎 " + attachment!!.name
-            binding.attachmentRow.visibility = View.VISIBLE
+            val ext = file.extension.lowercase()
+            // v0.6.0: lampiran video (frame kunci + transkrip) / ZIP (teks dari entri).
+            when {
+                ext in setOf("mp4", "mov", "webm", "mkv", "m4v") -> {
+                    attachment = null
+                    attachmentText = null
+                    binding.attachmentName.text = "📎 ${file.name} — memproses video…"
+                    binding.attachmentRow.visibility = View.VISIBLE
+                    executor.execute {
+                        val whisper = WhisperClient(requireContext())
+                        val prepared = AttachmentProcessor.prepareVideo(requireContext(), file.path, whisper)
+                        attachment = prepared.images.firstOrNull()
+                        attachmentText = prepared.textContent
+                        activity?.runOnUiThread {
+                            binding.attachmentName.text = "📎 ${file.name} (${prepared.images.size} frame" +
+                                if (prepared.textContent != null) " + transkrip)" else ")"
+                            if (attachment == null && attachmentText == null) {
+                                Toast.makeText(requireContext(), "Video tidak bisa diproses.", Toast.LENGTH_SHORT).show()
+                                binding.attachmentRow.visibility = View.GONE
+                            }
+                        }
+                    }
+                }
+                ext == "zip" -> {
+                    attachment = null
+                    attachmentText = null
+                    binding.attachmentName.text = "📎 ${file.name} — mengekstrak ZIP…"
+                    binding.attachmentRow.visibility = View.VISIBLE
+                    executor.execute {
+                        val prepared = AttachmentProcessor.prepareZip(file.path)
+                        attachmentText = prepared.textContent
+                        activity?.runOnUiThread {
+                            binding.attachmentName.text = "📎 ${file.name} (teks ZIP)"
+                        }
+                    }
+                }
+                else -> {
+                    attachment = AiAttachment.prepare(file)
+                    attachmentText = null
+                    binding.attachmentName.text = "📎 " + attachment!!.name
+                    binding.attachmentRow.visibility = View.VISIBLE
+                }
+            }
         } catch (e: Exception) {
             Toast.makeText(requireContext(), "Gagal membaca lampiran: " + e.message, Toast.LENGTH_SHORT).show()
         }
@@ -92,8 +144,18 @@ class AiFragment : Fragment() {
         binding.attachButton.setOnClickListener { pickFile.launch("*/*") }
         binding.clearAttachmentButton.setOnClickListener {
             attachment = null
+            attachmentText = null
             binding.attachmentRow.visibility = View.GONE
         }
+        // v0.6.0: mode agen + input suara.
+        binding.agentModeCheck.isChecked = settings.aiAgentEnabled
+        binding.agentModeCheck.setOnCheckedChangeListener { _, checked ->
+            settings.aiAgentEnabled = checked
+            Toast.makeText(requireContext(),
+                if (checked) "Mode agen aktif — tiap alat AI minta izin dulu." else "Mode agen mati.",
+                Toast.LENGTH_SHORT).show()
+        }
+        binding.micButton.setOnClickListener { onMicButton() }
         binding.sendButton.setOnClickListener { send() }
         binding.aiInput.setOnEditorActionListener { _, _, _ -> send(); true }
         return binding.root
@@ -143,7 +205,16 @@ class AiFragment : Fragment() {
                 layout.addView(att)
             }
             val body = TextView(requireContext())
-            body.text = m.content
+            if (m.role == "user") {
+                body.text = m.content
+            } else {
+                // v0.6.0: jawaban AI dirender sebagai Markdown.
+                body.text = android.text.Html.fromHtml(
+                    MarkdownParser.toHtml(MarkdownParser.parse(m.content)),
+                    android.text.Html.FROM_HTML_MODE_COMPACT
+                )
+                body.movementMethod = android.text.method.LinkMovementMethod.getInstance()
+            }
             layout.addView(body)
             if (m.role != "user" && (m.promptTokens != null || m.completionTokens != null)) {
                 val tok = TextView(requireContext())
@@ -164,7 +235,7 @@ class AiFragment : Fragment() {
 
     private fun send() {
         val text = binding.aiInput.text.toString().trim()
-        if ((text.isEmpty() && attachment == null) || busy) return
+        if ((text.isEmpty() && attachment == null && attachmentText == null) || busy) return
         val client = AiClient(requireContext())
         if (!client.configured) {
             showSettings()
@@ -174,9 +245,13 @@ class AiFragment : Fragment() {
         val session = current ?: newSession(add = true)
         current = session
         val att = attachment
+        val attText = attachmentText
+        val fullText = if (attText != null) {
+            if (text.isNotEmpty()) "$text\n\n$attText" else attText
+        } else text
         val userMsg = AiMessage(
             role = "user",
-            content = if (text.isNotEmpty()) text else "Lampiran: " + (att?.name ?: ""),
+            content = if (fullText.isNotEmpty()) fullText else "Lampiran: " + (att?.name ?: ""),
             attachmentName = att?.name,
             attachmentMime = att?.mime,
             attachmentB64 = att?.b64
@@ -187,20 +262,33 @@ class AiFragment : Fragment() {
         }
         binding.aiInput.setText("")
         attachment = null
+        attachmentText = null
         binding.attachmentRow.visibility = View.GONE
         busy = true
         renderMessages()
         refreshSessionSpinner()
         executor.execute {
             try {
-                val result = client.chat(
-                    session.messages,
-                    attachment = if (att != null && userMsg.attachmentB64 == null) att else null)
+                val replyText: String
+                var promptTokens: Int? = null
+                var completionTokens: Int? = null
+                if (settings.aiAgentEnabled) {
+                    // v0.6.0: mode agen — alat dipanggil model, tiap alat minta izin.
+                    val agent = AiAgent(client, buildAiTools(), ::confirmToolCall)
+                    replyText = agent.run(fullText.ifEmpty { "Lampiran: " + (att?.name ?: "") }, session.messages.dropLast(1))
+                } else {
+                    val result = client.chat(
+                        session.messages,
+                        attachment = if (att != null && userMsg.attachmentB64 == null) att else null)
+                    replyText = result.text
+                    promptTokens = result.promptTokens
+                    completionTokens = result.completionTokens
+                }
                 session.messages.add(AiMessage(
                     role = "assistant",
-                    content = if (result.text.isEmpty()) "(AI tidak mengembalikan teks.)" else result.text,
-                    promptTokens = result.promptTokens,
-                    completionTokens = result.completionTokens
+                    content = if (replyText.isEmpty()) "(AI tidak mengembalikan teks.)" else replyText,
+                    promptTokens = promptTokens,
+                    completionTokens = completionTokens
                 ))
             } catch (e: Exception) {
                 session.messages.add(AiMessage(role = "assistant", content = "Gagal: " + e.message))
@@ -209,6 +297,146 @@ class AiFragment : Fragment() {
             persist()
             activity?.runOnUiThread { renderMessages() }
         }
+    }
+
+    /** Alat mode agen (v0.6.0): hanya baca + antre/jeda/lanjut unduhan. */
+    private fun buildAiTools(): List<AiTool> {
+        val activity = requireActivity() as MainActivity
+        val manager = activity.downloadManager
+        return listOf(
+            AiTool("page_info", "Info halaman browser saat ini (URL + judul).") {
+                "Halaman saat ini: ${activity.currentBrowserUrl()}"
+            },
+            AiTool("list_downloads", "Daftar unduhan (judul + status). Argumen: filter (opsional: active/queued/completed/failed).") { args ->
+                val filter = args["filter"] ?: ""
+                val jobs = manager.jobs.filter {
+                    when (filter) {
+                        "active" -> it.status == DownloadStatus.DOWNLOADING
+                        "queued" -> it.status == DownloadStatus.QUEUED
+                        "completed" -> it.status == DownloadStatus.COMPLETED
+                        "failed" -> it.status == DownloadStatus.FAILED
+                        else -> true
+                    }
+                }
+                if (jobs.isEmpty()) "Tidak ada unduhan."
+                else jobs.joinToString("\n") { "${it.title} — ${it.status} (${(it.progress * 100).toInt()}%)" }
+            },
+            AiTool("pause_download", "Jeda unduhan yang judulnya mengandung teks argumen 'title'.") { args ->
+                val q = args["title"] ?: ""
+                val job = manager.jobs.firstOrNull { it.title.contains(q, ignoreCase = true) }
+                if (job == null) "Tidak ada unduhan dengan judul mengandung '$q'."
+                else { manager.pause(job); "Dijeda: ${job.title}" }
+            },
+            AiTool("resume_download", "Lanjutkan unduhan yang judulnya mengandung teks argumen 'title'.") { args ->
+                val q = args["title"] ?: ""
+                val job = manager.jobs.firstOrNull { it.title.contains(q, ignoreCase = true) }
+                if (job == null) "Tidak ada unduhan dengan judul mengandung '$q'."
+                else { manager.resume(job); "Dilanjutkan: ${job.title}" }
+            },
+            AiTool("enqueue_link", "Antre unduhan dari link (argumen 'url'): resolve lalu antre kandidat pertama.") { args ->
+                val url = args["url"] ?: ""
+                if (url.isBlank()) "Argumen 'url' kosong."
+                else try {
+                    val result = LinkResolver.resolveLink(url, MdmSettings(requireContext()).teraboxNdus, MdmSettings(requireContext()).cobaltInstance)
+                    val c = result.candidates.firstOrNull()
+                        ?: return@AiTool "Tidak ada media yang bisa diunduh dari link itu."
+                    val job = manager.enqueue(c.title, c.url, c.ext, c.size, result.platform.label, c.quality)
+                    "Diantre: ${job.title} (${result.platform.label})"
+                } catch (e: Exception) {
+                    "Gagal resolve link: ${e.message}"
+                }
+            }
+        )
+    }
+
+    /** Konfirmasi per panggilan alat (v0.6.0): dialog di UI thread, thread pekerja menunggu jawaban. */
+    private fun confirmToolCall(call: AiToolCall): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var approved = false
+        activity?.runOnUiThread {
+            AlertDialog.Builder(requireContext())
+                .setTitle("AI meminta izin memakai alat")
+                .setMessage("Alat: ${call.name}\nArgumen: ${call.args.entries.joinToString(", ") { "${it.key}=${it.value}" }}")
+                .setPositiveButton("Izinkan") { _, _ -> approved = true; latch.countDown() }
+                .setNegativeButton("Tolak") { _, _ -> latch.countDown() }
+                .setOnCancelListener { latch.countDown() }
+                .show()
+        }
+        latch.await()
+        return approved
+    }
+
+    // --- Input suara (v0.6.0): SpeechRecognizer sistem (STT Android) ---
+
+    private fun onMicButton() {
+        if (listening) {
+            stopListening()
+            return
+        }
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(requireContext())) {
+            Toast.makeText(requireContext(), "Pengenalan suara tidak tersedia di perangkat ini.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (androidx.core.content.ContextCompat.checkSelfPermission(
+                requireContext(), android.Manifest.permission.RECORD_AUDIO
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestMicPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        startListening()
+    }
+
+    private fun startListening() {
+        val ctx = requireContext()
+        speechRecognizer?.destroy()
+        speechRecognizer = android.speech.SpeechRecognizer.createSpeechRecognizer(ctx)
+        speechRecognizer?.setRecognitionListener(object : android.speech.RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                listening = true
+                Toast.makeText(ctx, "Mendengarkan… ketuk 🎙 lagi untuk berhenti.", Toast.LENGTH_SHORT).show()
+            }
+            override fun onResults(results: Bundle?) {
+                val heard = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                if (!heard.isNullOrBlank()) {
+                    val cur = binding.aiInput.text.toString()
+                    binding.aiInput.setText(if (cur.isBlank()) heard else "$cur $heard")
+                    binding.aiInput.setSelection(binding.aiInput.text.length)
+                }
+                listening = false
+            }
+            override fun onError(error: Int) {
+                listening = false
+                if (error != android.speech.SpeechRecognizer.ERROR_NO_MATCH) {
+                    Toast.makeText(ctx, "Input suara gagal (kode $error).", Toast.LENGTH_SHORT).show()
+                }
+            }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() { listening = false }
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+            putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        speechRecognizer?.startListening(intent)
+    }
+
+    private fun stopListening() {
+        speechRecognizer?.stopListening()
+        listening = false
+    }
+
+    override fun onDestroyView() {
+        speechRecognizer?.destroy()
+        speechRecognizer = null
+        super.onDestroyView()
+        _binding = null
     }
 
     private fun persist() {
@@ -271,10 +499,5 @@ class AiFragment : Fragment() {
             .setNegativeButton("Batal", null)
             .create()
         dialog.show()
-    }
-
-    override fun onDestroyView() {
-        super.onDestroyView()
-        _binding = null
     }
 }

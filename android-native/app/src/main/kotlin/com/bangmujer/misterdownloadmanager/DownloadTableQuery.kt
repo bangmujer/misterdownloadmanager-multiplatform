@@ -15,15 +15,17 @@ object DownloadTableQuery {
         jobs: List<DownloadJob>,
         filter: DownloadFilter,
         query: String?,
-        sort: DownloadSort
+        sort: DownloadSort,
+        category: DownloadCategory? = null
     ): List<DownloadJob> {
-        var list = when (filter) {
-            DownloadFilter.ACTIVE -> jobs.filter { it.status == DownloadStatus.DOWNLOADING }
-            DownloadFilter.QUEUED -> jobs.filter { it.status == DownloadStatus.QUEUED }
-            DownloadFilter.PAUSED -> jobs.filter { it.status == DownloadStatus.PAUSED }
-            DownloadFilter.COMPLETED -> jobs.filter { it.status == DownloadStatus.COMPLETED }
-            DownloadFilter.FAILED -> jobs.filter { it.status == DownloadStatus.FAILED }
-            else -> jobs
+        var list = if (category != null) jobs.filter { it.category == category } else jobs
+        list = when (filter) {
+            DownloadFilter.ACTIVE -> list.filter { it.status == DownloadStatus.DOWNLOADING }
+            DownloadFilter.QUEUED -> list.filter { it.status == DownloadStatus.QUEUED }
+            DownloadFilter.PAUSED -> list.filter { it.status == DownloadStatus.PAUSED }
+            DownloadFilter.COMPLETED -> list.filter { it.status == DownloadStatus.COMPLETED }
+            DownloadFilter.FAILED -> list.filter { it.status == DownloadStatus.FAILED }
+            else -> list
         }
         val q = query?.trim()
         if (!q.isNullOrEmpty()) {

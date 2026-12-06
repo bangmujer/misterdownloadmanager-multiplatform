@@ -32,9 +32,21 @@ data class DownloadJob(
     var error: String? = null,
     var speedBps: Long = 0,
     /** Waktu job dibuat (untuk sortir Terbaru/Terlama, paritas v1.1.20). */
-    var createdAt: Long = System.currentTimeMillis()
+    var createdAt: Long = System.currentTimeMillis(),
+    /** Checksum yang diharapkan (diisi user); kosong = tidak diverifikasi. */
+    var expectedChecksum: String? = null,
+    /** Algoritma checksum: MD5 / SHA1 / SHA256 (default SHA256). */
+    var checksumAlgorithm: String = "SHA256",
+    /** Id grup merge video+audio (v0.6.0): dua job satu grup digabung jadi satu MP4 saat keduanya selesai. */
+    var mergeGroupId: String? = null,
+    /** Peran dalam merge: "video" atau "audio". */
+    var mergeRole: String? = null
 ) {
     val progress: Double get() = if (size > 0) (received.toDouble() / size).coerceIn(0.0, 1.0) else 0.0
+
+    /** Kategori dari nama/extensi file (v0.6.0, port iOS). */
+    val category: DownloadCategory get() =
+        DownloadCategoryHelper.classify(if (ext.isEmpty()) title else "file.$ext")
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("id", id)
@@ -52,6 +64,10 @@ data class DownloadJob(
         put("status", status.name.lowercase())
         put("error", error)
         put("createdAt", createdAt)
+        put("expectedChecksum", expectedChecksum)
+        put("checksumAlgorithm", checksumAlgorithm)
+        put("mergeGroupId", mergeGroupId)
+        put("mergeRole", mergeRole)
     }
 
     companion object {
@@ -81,7 +97,11 @@ data class DownloadJob(
                 // Antrean lama tanpa createdAt: id adalah millis saat dibuat.
                 createdAt = j.optLong("createdAt", 0).let {
                     if (it == 0L) j.optString("id", "").toLongOrNull() ?: System.currentTimeMillis() else it
-                }
+                },
+                expectedChecksum = j.optString("expectedChecksum").ifEmpty { null },
+                checksumAlgorithm = j.optString("checksumAlgorithm", "SHA256").ifEmpty { "SHA256" },
+                mergeGroupId = j.optString("mergeGroupId").ifEmpty { null },
+                mergeRole = j.optString("mergeRole").ifEmpty { null }
             )
         }
     }
@@ -193,6 +213,21 @@ class DownloadManager(private val context: Context) {
         set(value) { engine.connections = value }
 
     val jobs = mutableListOf<DownloadJob>()
+
+    /** Jendela jadwal unduhan (v0.6.0, port iOS): di luar jendela, pump tidak memulai job baru. */
+    var scheduler: DownloadScheduler = DownloadScheduler()
+
+    /** Path sementara yang masih hidup (dipakai TempCleaner supaya data resume tidak terhapus). */
+    fun liveTempPaths(): List<String?> {
+        val live = mutableListOf<String?>()
+        synchronized(jobs) {
+            jobs.filter { it.status != DownloadStatus.COMPLETED }.forEach {
+                live.add(it.filePath)
+                if (it.filePath != null) live.add(it.filePath + ".enc")
+            }
+        }
+        return live
+    }
 
     /** Dipanggil di thread utama tiap ada perubahan status/progres (dibatasi 250 ms untuk progres). */
     var onJobsChanged: (() -> Unit)? = null
@@ -346,6 +381,7 @@ class DownloadManager(private val context: Context) {
 
     private fun pump() {
         pumpExecutor.execute {
+            if (!scheduler.isWithinWindow()) return@execute // v0.6.0: di luar jadwal, antrean menunggu.
             val running: Int
             val next: DownloadJob?
             synchronized(jobs) {
@@ -355,6 +391,71 @@ class DownloadManager(private val context: Context) {
             if (running >= maxConcurrent || next == null) return@execute
             jobExecutor.execute { runJob(next) }
         }
+    }
+
+    /**
+     * Enqueue pasangan video-only + audio-only sebagai satu unduhan gabungan (v0.6.0, port iOS).
+     * Kedua job jalan seperti biasa; begitu keduanya selesai, tryMergePair menggabungkan
+     * (MediaMuxer) + menghapus part + mencatat satu riwayat.
+     */
+    fun enqueueMergePair(
+        title: String,
+        videoUrl: String,
+        audioUrl: String,
+        platformLabel: String = "",
+        quality: String = ""
+    ): Pair<DownloadJob, DownloadJob> {
+        val groupId = java.util.UUID.randomUUID().toString().replace("-", "")
+        val video = DownloadJob(
+            title = title, url = videoUrl, ext = "mp4",
+            platformLabel = platformLabel, quality = quality,
+            mergeGroupId = groupId, mergeRole = "video"
+        )
+        val audio = DownloadJob(
+            title = "$title (audio)", url = audioUrl, ext = "m4a",
+            platformLabel = platformLabel, quality = quality,
+            mergeGroupId = groupId, mergeRole = "audio"
+        )
+        synchronized(jobs) { jobs.add(0, audio); jobs.add(0, video) }
+        save()
+        notifyChanged()
+        pump()
+        return video to audio
+    }
+
+    private fun tryMergePair(finished: DownloadJob) {
+        val groupId = finished.mergeGroupId ?: return
+        val partner = synchronized(jobs) {
+            jobs.firstOrNull { it.mergeGroupId == groupId && it.id != finished.id }
+        } ?: return
+        if (partner.status != DownloadStatus.COMPLETED) return
+        val videoPath = if (finished.mergeRole == "video") finished.filePath else partner.filePath
+        val audioPath = if (finished.mergeRole == "audio") finished.filePath else partner.filePath
+        val video = if (finished.mergeRole == "video") finished else partner
+        val audio = if (finished.mergeRole == "audio") finished else partner
+        if (videoPath == null || audioPath == null) return
+        if (!File(videoPath).exists() || !File(audioPath).exists()) return
+        val output = uniqueTargetPath("${sanitizeName(video.title)}.mp4")
+        val (ok, error) = MediaMerger.merge(videoPath, audioPath, output)
+        if (!ok) {
+            val msg = "Merge gagal: $error"
+            finished.error = msg
+            finished.status = DownloadStatus.FAILED
+            partner.error = msg
+            partner.status = DownloadStatus.FAILED
+            save()
+            notifyChanged()
+            return
+        }
+        runCatching { File(videoPath).delete() }
+        runCatching { File(audioPath).delete() }
+        synchronized(jobs) { jobs.remove(video); jobs.remove(audio) }
+        HistoryStore.add(
+            context,
+            HistoryItem(video.title, video.url, output, File(output).length(), System.currentTimeMillis(), video.platformLabel)
+        )
+        save()
+        notifyChanged()
     }
 
     private fun runJob(job: DownloadJob) {
@@ -386,7 +487,7 @@ class DownloadManager(private val context: Context) {
                 // MEGA (slice 3): minta link langsung + nama asli dari API,
                 // unduh ciphertext, lalu dekripsi AES-128-CTR ke file final.
                 downloadMega(job, { received, t -> onProgress(received, t) }, cancelled)
-                if (job.status == DownloadStatus.DOWNLOADING) markCompleted(job)
+                completeAndMaybeMerge(job)
                 return
             }
             if (job.filePath == null) job.filePath = targetPathFor(job)
@@ -396,13 +497,13 @@ class DownloadManager(private val context: Context) {
                 // setelah app mati mendadak di tengah tulis).
                 job.received = target.length()
                 if (job.size > 0 && job.received >= job.size) {
-                    markCompleted(job)
+                    completeAndMaybeMerge(job)
                     return
                 }
             }
             // total dari probe dipakai untuk progress; engine melaporkannya.
             engine.download(job.url, target, { received, t -> onProgress(received, t) }, { cancelled.get() })
-            if (job.status == DownloadStatus.DOWNLOADING) markCompleted(job)
+            completeAndMaybeMerge(job)
         } catch (e: CancellationException) {
             if (cancelling.remove(job.id)) {
                 removeJob(job)
@@ -452,9 +553,33 @@ class DownloadManager(private val context: Context) {
         job.received = if (info.size > 0) info.size else File(job.filePath!!).length()
     }
 
+    private fun completeAndMaybeMerge(job: DownloadJob) {
+        if (job.status != DownloadStatus.DOWNLOADING) return
+        markCompleted(job)
+        if (job.status == DownloadStatus.COMPLETED) tryMergePair(job)
+    }
+
     private fun markCompleted(job: DownloadJob) {
         job.status = DownloadStatus.COMPLETED
         job.speedBps = 0
+        // v0.6.0: verifikasi checksum bila user mengisinya — gagal = job Failed, bukan selesai.
+        if (!job.expectedChecksum.isNullOrBlank() && job.filePath != null && File(job.filePath!!).exists()) {
+            val ok = runCatching {
+                ChecksumVerifier.verify(job.filePath!!, job.checksumAlgorithm, job.expectedChecksum!!)
+            }
+            if (ok.isFailure) {
+                job.status = DownloadStatus.FAILED
+                job.error = "Checksum error: ${ok.exceptionOrNull()?.message}"
+                return
+            }
+            if (ok.getOrDefault(false) == false) {
+                job.status = DownloadStatus.FAILED
+                job.error = "Checksum ${job.checksumAlgorithm} tidak cocok — file mungkin rusak."
+                return
+            }
+        }
+        // Bagian merge tidak masuk riwayat sendiri — file gabungannya yang dicatat (tryMergePair).
+        if (job.mergeGroupId != null) return
         val size = if (job.size > 0) job.size else job.received
         HistoryStore.add(
             context,

@@ -46,6 +46,16 @@ class DownloadsFragment : Fragment() {
     private var dlFilter = DownloadFilter.ALL
     private var dlSort = DownloadSort.NEWEST
     private var dlQuery = ""
+    private var dlCategory: DownloadCategory? = null
+    private lateinit var checksumInput: EditText
+    private var clipboardWatcher: ClipboardLinkWatcher? = null
+    private val clipboardHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val clipboardPoll = object : Runnable {
+        override fun run() {
+            clipboardWatcher?.poll()
+            clipboardHandler.postDelayed(this, 2000)
+        }
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
@@ -57,6 +67,18 @@ class DownloadsFragment : Fragment() {
         linkInput = view.findViewById(R.id.linkInput)
         resolveStatus = view.findViewById(R.id.resolveStatus)
         candidatesContainer = view.findViewById(R.id.candidatesContainer)
+        checksumInput = view.findViewById(R.id.checksumInput)
+        // v0.6.0: jadwal dari settings diterapkan ke antrean.
+        val settings = MdmSettings(requireContext())
+        manager.scheduler = DownloadScheduler(
+            enabled = settings.schedulerEnabled,
+            start = settings.schedulerStart,
+            end = settings.schedulerEnd
+        )
+        startClipboardWatcher(settings)
+        view.findViewById<Button>(R.id.downloadSettingsButton).setOnClickListener {
+            showDownloadSettings()
+        }
         view.findViewById<Button>(R.id.clearCompletedButton).setOnClickListener {
             manager.clearCompleted()
         }
@@ -118,10 +140,137 @@ class DownloadsFragment : Fragment() {
 
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
         }
+        // v0.6.0: filter kategori.
+        val categorySpinner = view.findViewById<Spinner>(R.id.categorySpinner)
+        val categories = listOf(
+            "Semua kategori" to null,
+            "Video" to DownloadCategory.VIDEO,
+            "Musik" to DownloadCategory.MUSIC,
+            "Dokumen" to DownloadCategory.DOCUMENTS,
+            "Arsip" to DownloadCategory.COMPRESSED,
+            "Program" to DownloadCategory.PROGRAMS,
+            "Gambar" to DownloadCategory.IMAGES,
+            "Torrent" to DownloadCategory.TORRENTS,
+            "Lainnya" to DownloadCategory.OTHER
+        )
+        categorySpinner.adapter = ArrayAdapter(
+            requireContext(),
+            android.R.layout.simple_spinner_dropdown_item,
+            categories.map { it.first }
+        )
+        categorySpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(
+                parent: android.widget.AdapterView<*>?, v: View?, position: Int, id: Long
+            ) {
+                dlCategory = categories[position].second
+                refresh()
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
 
         manager.onJobsChanged = { refresh() }
         refresh()
         return view
+    }
+
+    /** Deteksi link clipboard (v0.6.0, port iOS): tiap link ditawarkan sekali — isi kotak link + status. */
+    private fun startClipboardWatcher(settings: MdmSettings) {
+        val clipboard = requireContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+            as android.content.ClipboardManager
+        clipboardWatcher = ClipboardLinkWatcher(
+            readClipboard = {
+                runCatching { clipboard.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
+            },
+            offeredBefore = settings.clipboardOfferedLinks
+        )
+        clipboardWatcher?.onLinkDetected = { url ->
+            if (isAdded) {
+                settings.clipboardOfferedLinks = clipboardWatcher?.offeredLinks ?: emptySet()
+                if (linkInput.text.isNullOrBlank()) {
+                    linkInput.setText(url)
+                    resolveStatus.text = "Link terdeteksi dari clipboard — tekan Cari untuk melihat pilihan."
+                }
+                Toast.makeText(requireContext(), "Link terdeteksi: $url", Toast.LENGTH_SHORT).show()
+            }
+        }
+        clipboardHandler.post(clipboardPoll)
+    }
+
+    /** Dialog pengaturan unduhan (v0.6.0): jadwal + bersih file sementara. */
+    private fun showDownloadSettings() {
+        val ctx = requireContext()
+        val settings = MdmSettings(ctx)
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 24)
+        }
+        val schedCheck = android.widget.CheckBox(ctx).apply {
+            text = "Aktifkan jadwal unduhan"
+            isChecked = settings.schedulerEnabled
+        }
+        box.addView(schedCheck)
+        val startInput = EditText(ctx).apply {
+            hint = "Mulai (HH:mm)"
+            setText(settings.schedulerStart)
+        }
+        box.addView(startInput)
+        val endInput = EditText(ctx).apply {
+            hint = "Selesai (HH:mm)"
+            setText(settings.schedulerEnd)
+        }
+        box.addView(endInput)
+        val tempSize = TempCleaner.tempSize(manager.downloadDir)
+        val tempLabel = TextView(ctx).apply {
+            text = "File sementara (.part/.enc): ${DownloadEngine.formatBytes(tempSize)}"
+            setPadding(0, 16, 0, 8)
+        }
+        box.addView(tempLabel)
+        var dialog: AlertDialog? = null
+        box.addView(Button(ctx).apply {
+            text = "Bersihkan file sementara"
+            setOnClickListener {
+                val (count, freed) = TempCleaner.cleanOrphans(manager.downloadDir, manager.liveTempPaths())
+                tempLabel.text = "File sementara (.part/.enc): ${DownloadEngine.formatBytes(TempCleaner.tempSize(manager.downloadDir))}"
+                Toast.makeText(ctx,
+                    if (count == 0) "Tidak ada file sementara yatim."
+                    else "Dibersihkan $count file (${DownloadEngine.formatBytes(freed)}).",
+                    Toast.LENGTH_SHORT).show()
+            }
+        })
+        dialog = AlertDialog.Builder(ctx)
+            .setTitle("Pengaturan unduhan")
+            .setView(box)
+            .setPositiveButton("Simpan") { _, _ ->
+                settings.schedulerEnabled = schedCheck.isChecked
+                if (DownloadScheduler.parseMinutes(startInput.text.toString().trim()) != null)
+                    settings.schedulerStart = startInput.text.toString().trim()
+                if (DownloadScheduler.parseMinutes(endInput.text.toString().trim()) != null)
+                    settings.schedulerEnd = endInput.text.toString().trim()
+                manager.scheduler = DownloadScheduler(
+                    enabled = settings.schedulerEnabled,
+                    start = settings.schedulerStart,
+                    end = settings.schedulerEnd
+                )
+                Toast.makeText(ctx, "Pengaturan disimpan.", Toast.LENGTH_SHORT).show()
+                refresh()
+            }
+            .setNegativeButton("Batal", null)
+            .create()
+        dialog.show()
+    }
+
+    /** Checksum dari kolom Tempel Link (v0.6.0): algoritma ditebak dari panjang hex. */
+    private fun applyChecksum(job: DownloadJob) {
+        val raw = checksumInput.text.toString().trim().lowercase()
+        if (raw.isEmpty()) return
+        if (!raw.matches(Regex("^[0-9a-f]+$"))) return
+        job.checksumAlgorithm = when (raw.length) {
+            32 -> "MD5"
+            40 -> "SHA1"
+            else -> "SHA256"
+        }
+        job.expectedChecksum = raw
     }
 
     /** Fokus kotak Tempel Link (dipakai kartu Terabox/YouTube/MEGA di Tools). */
@@ -171,15 +320,30 @@ class DownloadsFragment : Fragment() {
                             setTextColor(0xFF888888.toInt())
                         })
                         row.addView(Button(ctx).apply {
-                            text = "Unduh"
+                            text = if (c.isVideoOnly) "Unduh + Gabung" else "Unduh"
                             setOnClickListener {
+                                if (c.isVideoOnly && c.audioUrl != null) {
+                                    // v0.6.0: video-only + audio digabung jadi satu MP4 (MediaMuxer, tanpa ffmpeg).
+                                    val (video, _) = manager.enqueueMergePair(
+                                        c.title, c.url, c.audioUrl, result.platform.label, c.quality
+                                    )
+                                    applyChecksum(video)
+                                    Toast.makeText(ctx, "Ditambahkan (video+audio, digabung otomatis): ${video.title}", Toast.LENGTH_SHORT).show()
+                                    linkInput.text.clear()
+                                    checksumInput.text.clear()
+                                    candidatesContainer.removeAllViews()
+                                    resolveStatus.text = ""
+                                    return@setOnClickListener
+                                }
                                 val job = if (c.isMegaEncrypted && c.megaLink != null) {
                                     manager.enqueueMega(c.title, c.url, c.megaLink, c.ext, result.platform.label)
                                 } else {
                                     manager.enqueue(c.title, c.url, c.ext, c.size, result.platform.label, c.quality)
                                 }
+                                applyChecksum(job)
                                 Toast.makeText(ctx, "Ditambahkan: ${job.title}", Toast.LENGTH_SHORT).show()
                                 linkInput.text.clear()
+                                checksumInput.text.clear()
                                 candidatesContainer.removeAllViews()
                                 resolveStatus.text = ""
                             }
@@ -228,21 +392,30 @@ class DownloadsFragment : Fragment() {
 
     override fun onPause() {
         super.onPause()
+        clipboardHandler.removeCallbacks(clipboardPoll)
         if (manager.onJobsChanged != null) manager.onJobsChanged = null
     }
 
     private fun refresh() {
         if (!isAdded) return
         jobsContainer.removeAllViews()
-        val jobs = DownloadTableQuery.apply(manager.jobs, dlFilter, dlQuery, dlSort)
+        val jobs = DownloadTableQuery.apply(manager.jobs, dlFilter, dlQuery, dlSort, dlCategory)
         val all = manager.jobs.toList()
         val running = all.count { it.status == DownloadStatus.DOWNLOADING }
         val queued = all.count { it.status == DownloadStatus.QUEUED }
-        summaryText.text = if (all.isEmpty()) {
+        var summary = if (all.isEmpty()) {
             "Belum ada unduhan. Buka halaman video, lalu tekan “Unduh”."
         } else {
             "$running berjalan, $queued antre, ${all.size} total"
         }
+        if (manager.scheduler.enabled && !manager.scheduler.isWithinWindow()) {
+            val fmt = { h: String ->
+                val p = h.split(":")
+                "%02d:%02d".format(p[0].toIntOrNull() ?: 0, p[1].toIntOrNull() ?: 0)
+            }
+            summary += " • Di luar jadwal unduhan (${fmt(manager.scheduler.start)}–${fmt(manager.scheduler.end)}) — antrean menunggu"
+        }
+        summaryText.text = summary
         val ctx = requireContext()
         for (job in jobs) {
             val (glyph, color) = downloadGlyph(job.status)
@@ -336,6 +509,9 @@ class DownloadsFragment : Fragment() {
             if (job.speedBps > 0) " • ${DownloadEngine.formatBytes(job.speedBps)}/s" else "")
         if (job.error != null) line("Gagal: ${job.error}")
         if (job.filePath != null) line(job.filePath!!)
+        // v0.6.0: kategori + checksum yang diharapkan.
+        line("Kategori: ${DownloadCategoryHelper.label(job.category)}")
+        if (!job.expectedChecksum.isNullOrBlank()) line("Checksum ${job.checksumAlgorithm}: ${job.expectedChecksum}")
         box.addView(ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = (job.progress * 100).toInt()
@@ -360,11 +536,27 @@ class DownloadsFragment : Fragment() {
         if (job.status == DownloadStatus.COMPLETED && job.filePath != null) {
             val path = job.filePath!!
             addButton("Buka file") { openFile(File(path)) }
+            // v0.6.0: ekstrak arsip hasil unduhan (ZIP/TAR) ke subfolder senama.
+            if (ArchiveExtractor.isArchive(path)) {
+                addButton("Ekstrak di sini") { extractArchive(job) }
+            }
         }
         addButton("Hapus") { manager.cancel(job) }
         box.addView(buttons)
         dialog = AlertDialog.Builder(ctx).setView(box).create()
         dialog.show()
+    }
+
+    /** Ekstrak arsip (v0.6.0) ke subfolder senama di folder unduhan. */
+    private fun extractArchive(job: DownloadJob) {
+        val path = job.filePath ?: return
+        try {
+            val dest = File(manager.downloadDir, File(path).nameWithoutExtension)
+            val files = ArchiveExtractor.extract(path, dest.path)
+            Toast.makeText(requireContext(), "Diekstrak: ${files.size} file ke ${dest.path}", Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(requireContext(), "Ekstrak gagal: ${e.message}", Toast.LENGTH_LONG).show()
+        }
     }
 
     /** Menu tahan-lama baris (ala rowMenu iOS). */
@@ -382,6 +574,10 @@ class DownloadsFragment : Fragment() {
         if (job.status == DownloadStatus.COMPLETED && job.filePath != null) {
             val path = job.filePath!!
             popup.menu.add("Buka File").setOnMenuItemClickListener { openFile(File(path)); true }
+            // v0.6.0: ekstrak arsip hasil unduhan (ZIP/TAR).
+            if (ArchiveExtractor.isArchive(path)) {
+                popup.menu.add("Ekstrak di sini").setOnMenuItemClickListener { extractArchive(job); true }
+            }
         }
         popup.menu.add("Hapus").setOnMenuItemClickListener { manager.cancel(job); true }
         popup.show()

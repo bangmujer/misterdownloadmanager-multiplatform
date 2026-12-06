@@ -182,11 +182,12 @@ class AiClient(private val context: Context) {
     }
 
     /** Kirim riwayat + lampiran; kembalikan teks asisten + token. */
-    fun chat(history: List<AiMessage>, attachment: AiAttachment? = null): AiChatResult {
+    fun chat(history: List<AiMessage>, attachment: AiAttachment? = null, systemPrompt: String? = null): AiChatResult {
         val key = SecretStore.get("mdm_ai_key")
             ?: throw IllegalStateException("Kunci API belum diisi. Buka tab AI → Pengaturan, lalu isi kunci API Anda.")
         val msgs = JSONArray()
-        msgs.put(JSONObject().put("role", "system").put("content", "Kamu adalah asisten di dalam Mister Download Manager."))
+        msgs.put(JSONObject().put("role", "system").put("content",
+            systemPrompt ?: "Kamu adalah asisten di dalam Mister Download Manager."))
         for ((index, m) in history.withIndex()) {
             if (m.role == "system") continue
             val parts = JSONArray()

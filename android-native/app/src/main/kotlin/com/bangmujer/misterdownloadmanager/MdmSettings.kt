@@ -43,4 +43,47 @@ class MdmSettings(context: Context) {
 
     fun setBuiltinEnabled(id: String, enabled: Boolean) =
         prefs.edit().putBoolean("builtin_$id", enabled).apply()
+
+    /** Jadwal unduhan (v0.6.0, port iOS): aktif + jam mulai/selesai "HH:mm" waktu lokal. */
+    var schedulerEnabled: Boolean
+        get() = prefs.getBoolean("scheduler_enabled", false)
+        set(v) = prefs.edit().putBoolean("scheduler_enabled", v).apply()
+
+    var schedulerStart: String
+        get() = prefs.getString("scheduler_start", "22:00") ?: "22:00"
+        set(v) = prefs.edit().putString("scheduler_start", v).apply()
+
+    var schedulerEnd: String
+        get() = prefs.getString("scheduler_end", "06:00") ?: "06:00"
+        set(v) = prefs.edit().putString("scheduler_end", v).apply()
+
+    /** Link clipboard yang sudah pernah ditawarkan (v0.6.0 — masing-masing sekali saja). */
+    var clipboardOfferedLinks: Set<String>
+        get() = prefs.getStringSet("clipboard_offered", emptySet()) ?: emptySet()
+        set(v) = prefs.edit().putStringSet("clipboard_offered", v).apply()
+
+    /** Bahasa target terjemah halaman (v0.6.0, port iOS; default Indonesia). */
+    var translateTargetLang: String
+        get() = prefs.getString("translate_target_lang", "id") ?: "id"
+        set(v) = prefs.edit().putString("translate_target_lang", v).apply()
+
+    /** Mode agen AI (v0.6.0, port iOS; default mati). */
+    var aiAgentEnabled: Boolean
+        get() = prefs.getBoolean("ai_agent_enabled", false)
+        set(v) = prefs.edit().putBoolean("ai_agent_enabled", v).apply()
+
+    /** Grup tab browser (v0.6.0, port iOS) — JSON tersimpan sebagai string. */
+    var tabGroupsJson: String
+        get() = prefs.getString("tab_groups", "[]") ?: "[]"
+        set(v) = prefs.edit().putString("tab_groups", v).apply()
+
+    /** Penugasan tabId → groupId (v0.6.0) — JSON tersimpan sebagai string. */
+    var tabGroupAssignmentsJson: String
+        get() = prefs.getString("tab_group_assignments", "{}") ?: "{}"
+        set(v) = prefs.edit().putString("tab_group_assignments", v).apply()
+
+    /** Pengaturan per situs (v0.6.0, port iOS): host → setting — JSON tersimpan sebagai string. */
+    var siteSettingsJson: String
+        get() = prefs.getString("site_settings", "{}") ?: "{}"
+        set(v) = prefs.edit().putString("site_settings", v).apply()
 }
