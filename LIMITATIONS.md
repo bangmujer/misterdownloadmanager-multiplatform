@@ -14,7 +14,7 @@ Honest limits. These are platform or architecture constraints, not bugs to repor
 - **Terabox listing needs login.** Without the `ndus` cookie, file listing is refused ("need verify"). Video download can still work via HLS segments.
 - **MEGA is public links only** (no account). Free-quota error 509 stops a download with a clear message; the partial file can be resumed.
 - **YouTube:** made-for-kids rows cannot be fetched without login; signed URLs can expire (403) if too much time passes between resolve and download; some requests may demand bot verification (PoToken) — the app shows a friendly error instead of crashing.
-- **YouTube high quality is muxed + audio-only only.** Video-only streams (720p+) are not merged in the native apps — video+audio merge via ffmpeg was not ported from the Flutter app.
+- **YouTube high quality is muxed + audio-only + merged video-only.** Video-only streams (>720p) are merged with their audio track since v0.6.0 (desktop via ffmpeg — not bundled, install it first; Android via MediaMuxer).
 - **Torrents** use MonoTorrent 2.0.7 (C# desktop) and a hand-written BitTorrent client (Kotlin Android). UDP trackers are not supported; on Android there is no DHT, so magnet links without trackers fail with a clear message.
 
 ## Extensions
