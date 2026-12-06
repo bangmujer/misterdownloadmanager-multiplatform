@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "MisterDownloadManager"
+rootProject.name = "MJRBrowser"
 include(":app")
