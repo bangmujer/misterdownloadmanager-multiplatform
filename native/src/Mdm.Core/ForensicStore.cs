@@ -268,7 +268,7 @@ public sealed class ForensicStore
             ["log"] = new JsonObject
             {
                 ["version"] = "1.2",
-                ["creator"] = new JsonObject { ["name"] = "MDM", ["version"] = "0.4.0" },
+                ["creator"] = new JsonObject { ["name"] = "MDM", ["version"] = "0.5.0" },
                 ["entries"] = entries,
             },
         };

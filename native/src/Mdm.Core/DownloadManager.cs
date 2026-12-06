@@ -24,6 +24,9 @@ public sealed class DownloadJob
     public DownloadStatus Status { get; set; } = DownloadStatus.Queued;
     public string? Error { get; set; }
 
+    /// <summary>Waktu job dibuat (untuk sortir Terbaru/Terlama, paritas v1.1.20).</summary>
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+
     /// <summary>Kecepatan sesaat (byte/detik), dihitung dari jendela 500 ms.</summary>
     public long SpeedBps { get; set; }
 
@@ -193,6 +196,22 @@ public sealed class DownloadManager
         }
         Save();
         Notify();
+    }
+
+    /// <summary>Jeda semua unduhan yang sedang berjalan (paritas v1.1.20: Jeda Semua).</summary>
+    public void PauseAll()
+    {
+        List<DownloadJob> running;
+        lock (_lock) running = Jobs.Where(j => j.Status == DownloadStatus.Downloading).ToList();
+        foreach (var job in running) Pause(job);
+    }
+
+    /// <summary>Lanjutkan semua yang dijeda + coba lagi semua yang gagal (paritas v1.1.20: Lanjutkan Semua).</summary>
+    public void StartAll()
+    {
+        List<DownloadJob> stalled;
+        lock (_lock) stalled = Jobs.Where(j => j.Status == DownloadStatus.Paused || j.Status == DownloadStatus.Failed).ToList();
+        foreach (var job in stalled) Resume(job);
     }
 
     public void ClearCompleted()
