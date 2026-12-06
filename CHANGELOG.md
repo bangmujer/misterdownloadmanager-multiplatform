@@ -1,5 +1,22 @@
 # Changelog — Mister Download Manager (multiplatform)
 
+## 0.5.0
+
+### Added
+- Paritas MDM iOS v1.1.20 (tiga fitur): **tabel Unduhan**, **workspace Tools**, dan **sistem tab browser + buka-ulang tab** — di Windows (WPF), Linux (GTK), dan Android (Kotlin).
+- Tabel Unduhan: filter Semua/Aktif/Antre/Jeda/Selesai/Gagal, cari (nama/URL/platform), sortir Terbaru/Terlama/Nama A–Z/Terbesar; baris (ikon status, nama + host•ukuran, % + kecepatan/status, bilah progres); panel detail (Windows/Linux) atau dialog detail (Android, ketuk baris); menu klik-kanan / tahan-lama (Jeda, Mulai/Lanjutkan, Coba lagi, Buka File, Tampilkan di folder, Hapus); tombol Jeda Semua + Lanjutkan Semua. Core baru: `DownloadTableQuery` (filter + cari + sortir, dipakai ketiga platform) dan `DownloadManager.CreatedAt` + `PauseAll()` + `StartAll()` (C#) / `pauseAll()` + `resumeAll()` (Kotlin). Harness C# 31/31 PASS; Kotlin `ParityTest` 11/11 PASS (termasuk round-trip JSON `createdAt` + fallback legacy). Perbedaan jujur vs iOS: multiplatform tidak punya status "Verifying" (Aktif = Downloading saja); "Tampilkan di folder" tidak ada padanannya di Android sehingga tidak ditampilkan.
+- Workspace Tools: sidebar kategori (Semua/Unduhan/Developer/Privasi/Jaringan) + cari + grid kartu (min 220px; 2 kolom di Android). 10 kartu — Unduhan: Video Grabber (→ Browser), Terabox/YouTube/MEGA (→ tab Unduh + fokus kotak Tempel Link), Debrid (pill "N/5 Key", → kolom kunci di Pengaturan); Developer: Log Diagnostik (→ Forensik), Pindai QR; Privasi: AdBlock & Ekstensi (→ Userscript), Kata Sandi; Jaringan: Berbagi Berkas. Hanya tujuan yang benar-benar ada yang ditampilkan (aturan iOS: tanpa placeholder) — Musik (slice 4 parkir), Tambah Torrent (tidak ada UI tambah torrent), Remote Control, API Tester, DevTools, dan Proxy & DNS tidak ada di sini. Footer: "Torrent dan Debrid masih eksperimental."
+- Pengaturan kunci Debrid (5 layanan: Real-Debrid, AllDebrid, Premiumize, TorBox, Mega-Debrid) akhirnya punya UI di ketiga platform — sebelumnya kuncinya hanya ada di data model (`MdmSettings.DebridKeys` / `debridKey()`) tanpa tempat mengisi; pill kartu Debrid menunjukkan jumlah kunci terisi.
+- Sistem tab browser: satu tab = satu browser (Windows: satu `ChromiumWebBrowser` + satu `BrowserBridge` per tab; Linux: satu `CefBrowserView` per tab; Android: satu WebView + state per tab via `saveState`/`restoreState`). Strip tab + tombol "+" + tombol "↩ Buka tab yang ditutup"; Ctrl+T (tab baru), Ctrl+W (tutup tab), Ctrl+Shift+T (buka-ulang tab) di desktop; pengalih tab (dialog daftar tab + tab baru + buka tab yang ditutup) di Android. Tumpukan tab yang ditutup: 10 terakhir dengan URL asli (`ClosedTabStack`, dipakai ketiga platform); tab halaman awal tidak pernah dicatat; menutup tab terakhir meresetnya jadi halaman awal yang segar (bukan menutup jendela). Media dari tab latar tidak menguasai tombol "Unduh video" (hanya tab aktif). Perbedaan jujur vs iOS: daftar tab Android hanya di memori (tidak persisten antar proses); tidak ada tab inkognito di platform mana pun.
+- Versi 0.5.0 di semua tempat (file `VERSION`, `versionName` APK, subtitle header desktop, teks Tentang, versi creator HAR).
+
+### Fixed
+- Windows (lama, ketemu saat port tabel): kandidat Tempel Link langsung terhapus `RefreshDownloads()` karena kandidat dan daftar unduhan berbagi wadah yang sama. Sekarang kandidat hidup di wadahnya sendiri (`CandidatesList`) — tidak lagi tertelan rebuild.
+- Linux (lama, ketemu saat port tabel): tidak ada pemisah kandidat — sudah terpisah (`_candidatesBox`), tidak ada perubahan perilaku.
+
+### Notes
+- `TorrentDownloadTest.downloadFromRealSeeder` (Android) gagal di sandbox Muse — tes itu butuh tracker + peer torrent sungguhan dan jaringan sandbox tidak sampai ke sana; bukan regresi dari perubahan ini (file torrent tidak disentuh; 37/38 tes lain lolos, termasuk semua `ParityTest`). Di CI (internet penuh) tes ini tetap jalan.
+
 ## 0.4.0
 
 ### Added

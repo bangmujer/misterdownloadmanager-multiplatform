@@ -1,10 +1,11 @@
-# Features — Mister Download Manager (multiplatform) v0.4.0 (native)
+# Features — Mister Download Manager (multiplatform) v0.5.0 (native)
 
 Every feature below is implemented in the code. Anything not listed here is not in the app. Features marked **not ported yet** exist in the retired Flutter app (v0.3.0) but not in the native apps.
 
 ## Browser
 
 - WebView on Android (system WebView), Windows (Chromium via CefSharp 156), Linux (CEF 120 via CefGlue, off-screen rendering) — same 13 shared userscripts and the same 3 JS channels (`MdmLog` / `MdmMedia` / `MdmShare`) on all three: Windows binds them with CefSharp's JavaScript object repository, Linux with a V8 extension + process message (CefGlue has no message router), Android with `addJavascriptInterface`. No loopback bridge anywhere.
+- Browser tabs (v0.5.0, paritas iOS v1.1.20): one browser per tab (Windows: one `ChromiumWebBrowser` + one `BrowserBridge` per tab; Linux: one `CefBrowserView` per tab; Android: one WebView + `saveState`/`restoreState` per tab). Tab strip + "+" + "↩ reopen" button; Ctrl+T (new tab), Ctrl+W (close tab), Ctrl+Shift+T (reopen closed tab) on desktop; tab switcher dialog on Android. Last 10 closed tabs with a real URL can be reopened; start-page tabs are never recorded; closing the last tab resets it to a fresh start page. Media from a background tab never takes over the "Unduh video" button (active tab only). Android tabs are in-memory only (not persisted across process death). No incognito tabs on any platform yet.
 - Safari-style collapsing bottom chrome: full bar (64px) collapses to a host pill (44px) on scroll down, expands on scroll up / top / address focus.
 - Address pill (Via-style): tap the pill to open the address field with the whole URL selected.
 - "Unduh link ini" sends the current page URL to the Unduh tab resolver.
@@ -26,6 +27,7 @@ Every feature below is implemented in the code. Anything not listed here is not 
 - Debrid: Real-Debrid, AllDebrid, Premiumize, TorBox, Mega-Debrid (keys in secure storage).
 - Archives: extract ZIP, TAR, TAR.GZ into a same-named subfolder. **Not ported yet.**
 - Queue: max 3 concurrent downloads, pause/resume (HTTP Range), persistence across restarts, per-job progress + speed, clear completed.
+- Downloads table (v0.5.0, paritas iOS v1.1.20): filter Semua/Aktif/Antre/Jeda/Selesai/Gagal, search (title/URL/platform), sort Terbaru/Terlama/Nama A–Z/Terbesar; row (status icon, title + host•size, % + speed/status, progress bar); detail pane (desktop) or detail dialog (Android, tap a row); right-click / long-press menu (Pause, Resume, Retry, Open File, Show in Folder, Delete); Pause All + Resume All. No "Verifying" status (Active = Downloading only); "Show in Folder" has no Android equivalent and is not shown there.
 - Multi-connection: 8–60 parallel connections per file (default 32), empty segments retried once, falls back to 1 connection when the server ignores Range.
 - Android foreground service: notification with progress + speed while downloading.
 
@@ -56,7 +58,8 @@ Every feature below is implemented in the code. Anything not listed here is not 
 - WiFi file sharing: serve the Downloads folder over LAN (QR + URL, per-start pairing token).
 - Save page offline: full page + resources as index.html + ZIP.
 - Userscript manager: toggle built-in scripts, import .js files.
-- Settings: connection count, Terabox `ndus` cookie, Cobalt instance, clear history.
+- Tools workspace (v0.5.0, paritas iOS v1.1.20): category sidebar (All/Downloads/Developer/Privacy/Network) + search + card grid — Video Grabber, Terabox, YouTube, MEGA, Debrid (pill "N/5 Key"), Diagnostic Log, QR Scan, AdBlock & Extensions, Passwords, File Sharing. Cards only link to destinations that exist (Music, Add Torrent, Remote Control, API Tester, DevTools, Proxy & DNS have no destination here and are not shown). "Torrent dan Debrid masih eksperimental."
+- Settings: connection count, Terabox `ndus` cookie, Cobalt instance, Debrid keys (5 services, v0.5.0), clear history.
 
 ## Desktop (Windows/Linux)
 
