@@ -3,6 +3,7 @@ using System.IO;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using CefSharp;
 using CefSharp.Wpf;
@@ -42,9 +43,11 @@ public partial class MainWindow : Window
         // Antrean unduhan (Mdm.Core): pulihkan antrean yang belum selesai.
         var mdmSettings = MdmSettings.Load();
         _downloads.Connections = mdmSettings.Connections;
+        _downloads.Scheduler = DownloadScheduler.FromSettings(mdmSettings);
         _downloads.Load();
         _downloads.JobsChanged += () =>
             Dispatcher.Invoke(() => { RefreshDownloads(); RefreshHistory(); });
+        StartClipboardWatcher(mdmSettings);
         // Tab browser pertama (paritas v1.1.20): satu tab = satu
         // ChromiumWebBrowser + satu BrowserBridge. URL awal dimuat dari
         // kode, bukan Address XAML.
@@ -74,11 +77,24 @@ public partial class MainWindow : Window
 
     private void Go_Click(object sender, RoutedEventArgs e) => Navigate();
     // --- Tab browser + buka-ulang tab (paritas v1.1.20) ---
-    private BrowserTab NewTab(string url)
+    /// <summary>Tab baru; incognito = konteks request terpisah tanpa cache persisten (v0.6.0, port iOS).</summary>
+    private BrowserTab NewTab(string url, bool incognito = false, string? groupId = null)
     {
-        var browser = new ChromiumWebBrowser();
+        ChromiumWebBrowser browser;
+        if (incognito)
+        {
+            // RequestContext tanpa CachePath = penyimpanan in-memory (ala
+            // incognito Chrome). Disetel SEBELUM Load — tidak bisa diganti
+            // setelah browser dibuat.
+            browser = new ChromiumWebBrowser();
+            browser.RequestContext = new RequestContext(new RequestContextSettings { CachePath = "" });
+        }
+        else
+        {
+            browser = new ChromiumWebBrowser();
+        }
         var bridge = new BrowserBridge(browser);
-        var tab = new BrowserTab { Id = Guid.NewGuid(), Browser = browser, Bridge = bridge };
+        var tab = new BrowserTab { Id = Guid.NewGuid(), Browser = browser, Bridge = bridge, IsIncognito = incognito, GroupId = groupId };
         bridge.MediaFound += json => Dispatcher.Invoke(() =>
         {
             // Media tab latar tidak boleh menguasai tombol "Unduh video".
@@ -94,6 +110,7 @@ public partial class MainWindow : Window
         {
             if (_activeTab != tab) return;
             AddressBox.Text = e.NewValue as string ?? string.Empty;
+            ApplySiteSettings(tab);
         });
         browser.TitleChanged += (_, e) => Dispatcher.Invoke(() =>
         {
@@ -130,18 +147,28 @@ public partial class MainWindow : Window
     private void RefreshTabStrip()
     {
         TabStrip.Children.Clear();
+        var groups = MdmSettings.Load().TabGroups;
         foreach (var tab in _tabs)
         {
             var title = tab.Title.Length > 24 ? tab.Title[..24] + "…" : tab.Title;
+            // v0.6.0: titik warna grup + penanda incognito di depan judul.
+            var prefix = "";
+            if (tab.IsIncognito) prefix += "◉ ";
+            var group = tab.GroupId == null ? null : groups.FirstOrDefault(g => g.Id == tab.GroupId);
             var btn = new Button
             {
-                Content = title,
+                Content = prefix + title,
                 FontWeight = tab == _activeTab ? FontWeights.Bold : FontWeights.Normal,
                 Margin = new Thickness(0, 0, 2, 0),
                 Padding = new Thickness(8, 2, 8, 2),
             };
+            if (group != null)
+            {
+                try { btn.BorderBrush = (System.Windows.Media.Brush)new System.Windows.Media.BrushConverter().ConvertFromString(group.Color)!; btn.BorderThickness = new Thickness(0, 0, 0, 3); } catch { }
+            }
             var t = tab;
             btn.Click += (_, _) => ActivateTab(t);
+            btn.ContextMenu = BuildTabMenu(t);
             TabStrip.Children.Add(btn);
             var close = new Button
             {
@@ -157,11 +184,38 @@ public partial class MainWindow : Window
         ReopenTabButton.IsEnabled = _closedTabs.Count > 0;
     }
 
+    /// <summary>Menu klik-kanan tab (v0.6.0): pindah grup / grup baru / kelola grup.</summary>
+    private ContextMenu BuildTabMenu(BrowserTab tab)
+    {
+        var menu = new ContextMenu();
+        var settings = MdmSettings.Load();
+        var moveItem = new MenuItem { Header = "Pindah ke grup" };
+        var noGroup = new MenuItem { Header = "Tanpa grup" };
+        noGroup.Click += (_, _) => { tab.GroupId = null; RefreshTabStrip(); };
+        moveItem.Items.Add(noGroup);
+        foreach (var g in settings.TabGroups)
+        {
+            var item = new MenuItem { Header = $"{g.Name}" };
+            var gid = g.Id;
+            item.Click += (_, _) => { tab.GroupId = gid; RefreshTabStrip(); };
+            moveItem.Items.Add(item);
+        }
+        menu.Items.Add(moveItem);
+        var newGroup = new MenuItem { Header = "Grup baru…" };
+        newGroup.Click += (_, _) => ShowNewGroupDialog(tab);
+        menu.Items.Add(newGroup);
+        var manage = new MenuItem { Header = "Kelola grup…" };
+        manage.Click += (_, _) => ShowManageGroupsDialog();
+        menu.Items.Add(manage);
+        return menu;
+    }
+
     private void CloseTab(BrowserTab tab)
     {
         // Tab halaman awal tidak dicatat (ala iOS: tab start page tidak
-        // pernah masuk tumpukan tab yang ditutup).
-        if (tab.Browser.Address is { Length: > 0 } addr && addr != HomeUrl)
+        // pernah masuk tumpukan tab yang ditutup). Tab incognito juga tidak
+        // dicatat (v0.6.0).
+        if (!tab.IsIncognito && tab.Browser.Address is { Length: > 0 } addr && addr != HomeUrl)
             _closedTabs.Record(tab.Title, addr);
         if (_tabs.Count == 1)
         {
@@ -190,6 +244,8 @@ public partial class MainWindow : Window
 
     private void NewTab_Click(object sender, RoutedEventArgs e) => NewTab(HomeUrl);
 
+    private void NewIncognitoTab_Click(object sender, RoutedEventArgs e) => NewTab(HomeUrl, incognito: true);
+
     private void ReopenTab_Click(object sender, RoutedEventArgs e) => ReopenClosedTab();
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -198,10 +254,15 @@ public partial class MainWindow : Window
         {
             if (e.Key == Key.T) { NewTab(HomeUrl); e.Handled = true; }
             else if (e.Key == Key.W && _activeTab != null) { CloseTab(_activeTab); e.Handled = true; }
+            else if (e.Key == Key.F) { ShowFindBar(); e.Handled = true; }
         }
         else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.T)
         {
             ReopenClosedTab(); e.Handled = true;
+        }
+        else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.N)
+        {
+            NewTab(HomeUrl, incognito: true); e.Handled = true;
         }
         base.OnKeyDown(e);
     }
@@ -297,6 +358,57 @@ public partial class MainWindow : Window
     // lebih sederhana dan aman daripada binding INotifyPropertyChanged.
     private DownloadFilter _dlFilter = DownloadFilter.All;
     private DownloadSort _dlSort = DownloadSort.Newest;
+    private DownloadCategory? _dlCategory;
+
+    /// <summary>Deteksi link clipboard (v0.6.0, port iOS): tiap link ditawarkan sekali — isi LinkInput + status.</summary>
+    private ClipboardLinkWatcher? _clipboardWatcher;
+
+    private void StartClipboardWatcher(MdmSettings settings)
+    {
+        _clipboardWatcher = new ClipboardLinkWatcher(
+            () =>
+            {
+                try { return System.Windows.Clipboard.GetText(); }
+                catch { return null; }
+            },
+            settings.ClipboardOfferedLinks);
+        _clipboardWatcher.LinkDetected += url => Dispatcher.Invoke(() =>
+        {
+            var s = MdmSettings.Load();
+            s.ClipboardOfferedLinks = _clipboardWatcher!.Offered.ToList();
+            s.Save();
+            if (string.IsNullOrWhiteSpace(LinkInput.Text))
+            {
+                LinkInput.Text = url;
+                ResolveStatus.Text = "Link terdeteksi dari clipboard — tekan Cari untuk melihat pilihan.";
+            }
+            StatusText.Text = "Link terdeteksi dari clipboard: " + url;
+        });
+        var timer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromSeconds(2),
+        };
+        timer.Tick += (_, _) => _clipboardWatcher?.Poll();
+        timer.Start();
+    }
+
+    private void DlCategory_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        _dlCategory = DlCategoryBox.SelectedIndex switch
+        {
+            1 => DownloadCategory.Video,
+            2 => DownloadCategory.Music,
+            3 => DownloadCategory.Documents,
+            4 => DownloadCategory.Compressed,
+            5 => DownloadCategory.Programs,
+            6 => DownloadCategory.Images,
+            7 => DownloadCategory.Torrents,
+            8 => DownloadCategory.Other,
+            _ => null,
+        };
+        RefreshDownloads();
+    }
     private string? _selectedJobId;
 
     private void DlFilter_Changed(object sender, SelectionChangedEventArgs e)
@@ -338,12 +450,15 @@ public partial class MainWindow : Window
 
     private void RefreshDownloads()
     {
-        var jobs = DownloadTableQuery.Apply(_downloads.Jobs, _dlFilter, DlSearchBox?.Text, _dlSort);
+        var jobs = DownloadTableQuery.Apply(_downloads.Jobs, _dlFilter, DlSearchBox?.Text, _dlSort, _dlCategory);
         var running = _downloads.Jobs.Count(j => j.Status == DownloadStatus.Downloading);
         var queued = _downloads.Jobs.Count(j => j.Status == DownloadStatus.Queued);
-        DownloadsSummary.Text = _downloads.Jobs.Count == 0
+        var summary = _downloads.Jobs.Count == 0
             ? "Belum ada unduhan. Buka halaman video, lalu tekan “Unduh video”."
             : $"{running} berjalan, {queued} antre, {_downloads.Jobs.Count} total";
+        if (_downloads.Scheduler.Enabled && !_downloads.Scheduler.IsWithinWindow(DateTime.Now))
+            summary += $" • Di luar jadwal unduhan ({_downloads.Scheduler.Start:hh\\:mm}–{_downloads.Scheduler.End:hh\\:mm}) — antrean menunggu";
+        DownloadsSummary.Text = summary;
         DownloadsListView.Items.Clear();
         ListViewItem? selected = null;
         foreach (var job in jobs)
@@ -442,9 +557,33 @@ public partial class MainWindow : Window
         openItem.IsEnabled = job.FilePath != null && File.Exists(job.FilePath);
         menu.Items.Add(openItem);
         menu.Items.Add(MenuItem("Tampilkan di folder", () => ShowInFolder(job)));
+        // v0.6.0: ekstrak arsip hasil unduhan (ZIP/TAR) ke subfolder senama.
+        if (job.Status == DownloadStatus.Completed && job.FilePath != null
+            && ArchiveExtractor.IsArchive(job.FilePath) && File.Exists(job.FilePath))
+        {
+            menu.Items.Add(MenuItem("Ekstrak di sini", () => ExtractArchive(job)));
+        }
         menu.Items.Add(new Separator());
         menu.Items.Add(MenuItem("Hapus", () => _downloads.Cancel(job)));
         return menu;
+    }
+
+    /// <summary>Ekstrak arsip (v0.6.0) ke subfolder senama di folder unduhan.</summary>
+    private void ExtractArchive(DownloadJob job)
+    {
+        if (job.FilePath == null) return;
+        try
+        {
+            var dest = Path.Combine(DownloadPaths.DownloadFolder,
+                Path.GetFileNameWithoutExtension(job.FilePath));
+            var files = ArchiveExtractor.Extract(job.FilePath, dest);
+            StatusText.Text = $"Diekstrak: {files.Count} file ke {dest}";
+            RefreshHistory();
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = "Ekstrak gagal: " + ex.Message;
+        }
     }
 
     private static MenuItem MenuItem(string header, Action onClick)
@@ -503,6 +642,10 @@ public partial class MainWindow : Window
             DownloadDetail.Children.Add(new TextBlock { Text = "Gagal: " + job.Error, Foreground = System.Windows.Media.Brushes.Red, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
         if (job.FilePath != null)
             DownloadDetail.Children.Add(new TextBlock { Text = job.FilePath, Foreground = System.Windows.Media.Brushes.Gray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
+        // v0.6.0: kategori + checksum yang diharapkan.
+        DownloadDetail.Children.Add(new TextBlock { Text = "Kategori: " + DownloadCategoryHelper.Label(job.Category), Foreground = System.Windows.Media.Brushes.Gray, Margin = new Thickness(0, 4, 0, 0) });
+        if (!string.IsNullOrWhiteSpace(job.ExpectedChecksum))
+            DownloadDetail.Children.Add(new TextBlock { Text = $"Checksum {job.ChecksumAlgorithm}: {job.ExpectedChecksum}", Foreground = System.Windows.Media.Brushes.Gray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
         DownloadDetail.Children.Add(new ProgressBar { Minimum = 0, Maximum = 1, Value = job.Progress, Height = 8, Margin = new Thickness(0, 8, 0, 8) });
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         if (job.Status == DownloadStatus.Downloading)
@@ -516,6 +659,8 @@ public partial class MainWindow : Window
             var path = job.FilePath;
             buttons.Children.Add(MakeJobButton("Buka file", () => OpenPath(path)));
             buttons.Children.Add(MakeJobButton("Tampilkan di folder", () => ShowInFolder(job)));
+            if (job.Status == DownloadStatus.Completed && ArchiveExtractor.IsArchive(path))
+                buttons.Children.Add(MakeJobButton("Ekstrak di sini", () => ExtractArchive(job)));
         }
         if (buttons.Children.Count > 0) DownloadDetail.Children.Add(buttons);
         var delBtn = MakeJobButton("Hapus", () => _downloads.Cancel(job));
@@ -581,10 +726,29 @@ public partial class MainWindow : Window
                     (c.Size > 0 ? " • " + DownloadEngine.FormatBytes(c.Size) : ""),
                 Foreground = System.Windows.Media.Brushes.Gray
             });
-            var btn = new Button { Content = "Unduh", Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(16, 4, 16, 4) };
+            var btn = new Button { Content = c.IsVideoOnly ? "Unduh + Gabung" : "Unduh", Margin = new Thickness(0, 4, 0, 0), Padding = new Thickness(16, 4, 16, 4) };
             btn.Click += (_, _) =>
             {
                 DownloadJob job;
+                if (c.IsVideoOnly && c.AudioUrl != null)
+                {
+                    // v0.6.0: video-only + audio digabung jadi satu MP4 (butuh ffmpeg).
+                    if (!MediaMerger.IsAvailable())
+                    {
+                        StatusText.Text = "ffmpeg tidak ditemukan — install ffmpeg dulu untuk gabung video+audio.";
+                        return;
+                    }
+                    var pair = _downloads.EnqueueMergePair(c.Title, c.Url, c.AudioUrl,
+                        LinkResolver.PlatformLabel(result.Platform), c.Quality);
+                    ApplyChecksum(pair.Video);
+                    StatusText.Text = "Ditambahkan ke antrean (video+audio, digabung otomatis): " + pair.Video.Title;
+                    LinkInput.Text = "";
+                    ChecksumInput.Text = "";
+                    CandidatesList.Children.Clear();
+                    ResolveStatus.Text = "";
+                    RefreshDownloads();
+                    return;
+                }
                 if (c.IsMegaEncrypted && c.MegaLink != null)
                 {
                     job = _downloads.Enqueue(c.Title, c.Url, c.Ext, c.Size, "MEGA", c.Quality,
@@ -595,8 +759,10 @@ public partial class MainWindow : Window
                 {
                     job = _downloads.Enqueue(c.Title, c.Url, c.Ext, c.Size, LinkResolver.PlatformLabel(result.Platform), c.Quality);
                 }
+                ApplyChecksum(job);
                 StatusText.Text = "Ditambahkan ke antrean: " + job.Title;
                 LinkInput.Text = "";
+                ChecksumInput.Text = "";
                 CandidatesList.Children.Clear();
                 ResolveStatus.Text = "";
                 RefreshDownloads();
@@ -607,6 +773,22 @@ public partial class MainWindow : Window
         RefreshDownloads();
     }
 
+    /// <summary>Checksum dari kolom Tempel Link (v0.6.0): algoritma ditebak dari panjang hex (32 MD5, 40 SHA-1, 64 SHA-256).</summary>
+    private void ApplyChecksum(DownloadJob job)
+    {
+        var raw = ChecksumInput.Text.Trim().ToLowerInvariant();
+        if (raw.Length == 0) return;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(raw, "^[0-9a-f]+$")) return;
+        job.ChecksumAlgorithm = raw.Length switch
+        {
+            32 => "MD5",
+            40 => "SHA1",
+            64 => "SHA256",
+            _ => "SHA256",
+        };
+        job.ExpectedChecksum = raw;
+    }
+
     /// <summary>Pengaturan minimal: cookie ndus Terabox + instance Cobalt.</summary>
     private void Settings_Click(object sender, RoutedEventArgs e)
     {
@@ -615,7 +797,7 @@ public partial class MainWindow : Window
         {
             Title = "Pengaturan",
             Width = 480,
-            Height = 260,
+            Height = 480,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = this,
             Content = new StackPanel { Margin = new Thickness(16) }
@@ -627,14 +809,43 @@ public partial class MainWindow : Window
         panel.Children.Add(new TextBlock { Text = "Instance Cobalt (untuk link sosial):" });
         var cobaltBox = new TextBox { Margin = new Thickness(0, 4, 0, 12), Text = settings.CobaltInstance };
         panel.Children.Add(cobaltBox);
+        // v0.6.0: jadwal unduhan (port iOS scheduler window).
+        panel.Children.Add(new TextBlock { Text = "Jadwal unduhan (unduhan baru hanya mulai di dalam jendela):", FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap });
+        var schedCheck = new CheckBox { Content = "Aktifkan jadwal", IsChecked = settings.SchedulerEnabled, Margin = new Thickness(0, 4, 0, 4) };
+        panel.Children.Add(schedCheck);
+        var schedRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
+        schedRow.Children.Add(new TextBlock { Text = "Mulai (HH:mm):", VerticalAlignment = VerticalAlignment.Center });
+        var schedStart = new TextBox { Width = 70, Margin = new Thickness(6, 0, 12, 0), Text = settings.SchedulerStart };
+        schedRow.Children.Add(schedStart);
+        schedRow.Children.Add(new TextBlock { Text = "Selesai (HH:mm):", VerticalAlignment = VerticalAlignment.Center });
+        var schedEnd = new TextBox { Width = 70, Margin = new Thickness(6, 0, 0, 0), Text = settings.SchedulerEnd };
+        schedRow.Children.Add(schedEnd);
+        panel.Children.Add(schedRow);
+        // v0.6.0: file sementara (port iOS cache management).
+        var tempSize = TempCleaner.TempSize(DownloadPaths.DownloadFolder);
+        var tempLabel = new TextBlock { Text = $"File sementara (.part/.enc): {DownloadEngine.FormatBytes(tempSize)}", TextWrapping = TextWrapping.Wrap };
+        panel.Children.Add(tempLabel);
+        var cleanBtn = new Button { Content = "Bersihkan file sementara", Margin = new Thickness(0, 4, 0, 12), Padding = new Thickness(12, 4, 12, 4), HorizontalAlignment = HorizontalAlignment.Left };
+        cleanBtn.Click += (_, _) =>
+        {
+            var (count, freed) = TempCleaner.CleanOrphans(DownloadPaths.DownloadFolder, _downloads.LiveTempPaths());
+            tempLabel.Text = $"File sementara (.part/.enc): {DownloadEngine.FormatBytes(TempCleaner.TempSize(DownloadPaths.DownloadFolder))}";
+            StatusText.Text = count == 0 ? "Tidak ada file sementara yatim." : $"Dibersihkan {count} file ({DownloadEngine.FormatBytes(freed)}).";
+        };
+        panel.Children.Add(cleanBtn);
         var saveBtn = new Button { Content = "Simpan", Padding = new Thickness(16, 4, 16, 4), HorizontalAlignment = HorizontalAlignment.Left };
         saveBtn.Click += (_, _) =>
         {
             settings.TeraboxNdus = string.IsNullOrWhiteSpace(ndusBox.Text) ? null : ndusBox.Text.Trim();
             settings.CobaltInstance = string.IsNullOrWhiteSpace(cobaltBox.Text) ? "api.cobalt.tools" : cobaltBox.Text.Trim();
+            settings.SchedulerEnabled = schedCheck.IsChecked == true;
+            if (TimeSpan.TryParse(schedStart.Text.Trim(), out var st)) settings.SchedulerStart = st.ToString(@"hh\:mm");
+            if (TimeSpan.TryParse(schedEnd.Text.Trim(), out var en)) settings.SchedulerEnd = en.ToString(@"hh\:mm");
             settings.Save();
+            _downloads.Scheduler = DownloadScheduler.FromSettings(settings);
             win.Close();
             StatusText.Text = "Pengaturan disimpan.";
+            RefreshDownloads();
         };
         panel.Children.Add(saveBtn);
         win.ShowDialog();
@@ -853,13 +1064,17 @@ public partial class MainWindow : Window
     private List<AiSession> _aiSessions = new();
     private AiSession? _aiCurrent;
     private AiAttachment? _aiAttachment;
+    /// <summary>Teks lampiran video/ZIP (v0.6.0): transkrip video / isi teks ZIP, dikirim bersama pesan.</summary>
+    private string? _aiAttachmentText;
     private bool _aiBusy;
+    private readonly VoiceInput _voiceInput = new();
 
     private void InitAi()
     {
         _aiSettings = AiSettings.Load();
         _aiSessions = AiSessionStore.Load();
         _aiCurrent = _aiSessions.Count > 0 ? _aiSessions[0] : NewAiSession(add: true);
+        AiAgentCheck.IsChecked = MdmSettings.Load().AiAgentEnabled;
         RefreshAiSessionBox();
         RenderAiMessages();
     }
@@ -925,6 +1140,22 @@ public partial class MainWindow : Window
                 });
             }
             stack.Children.Add(new TextBlock { Text = m.Content, TextWrapping = TextWrapping.Wrap });
+            if (!isUser)
+            {
+                // v0.6.0: jawaban AI dirender sebagai Markdown.
+                stack.Children.Clear();
+                if (m.AttachmentName != null)
+                {
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = "📎 " + m.AttachmentName,
+                        FontStyle = FontStyles.Italic,
+                        FontSize = 12,
+                        Foreground = System.Windows.Media.Brushes.Gray,
+                    });
+                }
+                stack.Children.Add(BuildMarkdownPanel(m.Content));
+            }
             if (!isUser && (m.PromptTokens != null || m.CompletionTokens != null))
             {
                 stack.Children.Add(new TextBlock
@@ -949,6 +1180,93 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>Render subset Markdown ke WPF (v0.6.0, port iOS): judul, paragraf
+    /// (tebal/miring/kode/link), blok kode, daftar, kutipan, garis.</summary>
+    private static StackPanel BuildMarkdownPanel(string markdown)
+    {
+        var panel = new StackPanel();
+        foreach (var block in MarkdownParser.Parse(markdown))
+        {
+            switch (block)
+            {
+                case MarkdownParser.HeadingBlock h:
+                    var ht = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 4) };
+                    AddInlines(ht, h.Inlines);
+                    ht.FontWeight = FontWeights.Bold;
+                    ht.FontSize = h.Level == 1 ? 18 : h.Level == 2 ? 16 : 14;
+                    panel.Children.Add(ht);
+                    break;
+                case MarkdownParser.ParagraphBlock p:
+                    var pt = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) };
+                    AddInlines(pt, p.Inlines);
+                    panel.Children.Add(pt);
+                    break;
+                case MarkdownParser.CodeBlock c:
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = c.Code,
+                        FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+                        Background = System.Windows.Media.Brushes.LightGray,
+                        Padding = new Thickness(8),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 0, 0, 6),
+                    });
+                    break;
+                case MarkdownParser.ListBlock l:
+                    for (var i = 0; i < l.Items.Count; i++)
+                    {
+                        var lt = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(16, 0, 0, 2) };
+                        lt.Inlines.Add(new Run(l.Ordered ? $"{i + 1}. " : "• "));
+                        AddInlines(lt, l.Items[i]);
+                        panel.Children.Add(lt);
+                    }
+                    break;
+                case MarkdownParser.QuoteBlock q:
+                    var qt = new TextBlock { TextWrapping = TextWrapping.Wrap, FontStyle = FontStyles.Italic, Margin = new Thickness(12, 0, 0, 6) };
+                    AddInlines(qt, q.Inlines);
+                    panel.Children.Add(qt);
+                    break;
+                case MarkdownParser.HrBlock:
+                    panel.Children.Add(new Separator { Margin = new Thickness(0, 6, 0, 6) });
+                    break;
+            }
+        }
+        return panel;
+    }
+
+    private static void AddInlines(TextBlock tb, List<MarkdownParser.Inline> inlines)
+    {
+        foreach (var inline in inlines)
+        {
+            switch (inline)
+            {
+                case MarkdownParser.TextRun t:
+                    tb.Inlines.Add(new Run(t.Text));
+                    break;
+                case MarkdownParser.BoldRun b:
+                    var br = new Run(MarkdownParser.InlineText(b.Children)) { FontWeight = FontWeights.Bold };
+                    tb.Inlines.Add(br);
+                    break;
+                case MarkdownParser.ItalicRun i:
+                    var ir = new Run(MarkdownParser.InlineText(i.Children)) { FontStyle = FontStyles.Italic };
+                    tb.Inlines.Add(ir);
+                    break;
+                case MarkdownParser.CodeRun c:
+                    var cr = new Run(c.Code) { FontFamily = new System.Windows.Media.FontFamily("Consolas"), Background = System.Windows.Media.Brushes.LightGray };
+                    tb.Inlines.Add(cr);
+                    break;
+                case MarkdownParser.LinkRun link:
+                    var hl = new Hyperlink(new Run(link.Text)) { NavigateUri = new Uri(link.Url) };
+                    hl.RequestNavigate += (_, e) =>
+                    {
+                        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true }); } catch { }
+                    };
+                    tb.Inlines.Add(hl);
+                    break;
+            }
+        }
+    }
+
     private async void AiSend_Click(object sender, RoutedEventArgs e) => await SendAiAsync();
 
     private async void AiInput_KeyDown(object sender, KeyEventArgs e)
@@ -959,7 +1277,7 @@ public partial class MainWindow : Window
     private async Task SendAiAsync()
     {
         var text = AiInput.Text.Trim();
-        if ((text.Length == 0 && _aiAttachment == null) || _aiBusy) return;
+        if ((text.Length == 0 && _aiAttachment == null && _aiAttachmentText == null) || _aiBusy) return;
         if (!new AiClient(_aiSettings).Configured)
         {
             ShowAiSettings();
@@ -969,10 +1287,14 @@ public partial class MainWindow : Window
         var session = _aiCurrent ?? NewAiSession(add: true);
         _aiCurrent = session;
         var attachment = _aiAttachment;
+        var attachmentText = _aiAttachmentText;
+        var fullText = attachmentText != null
+            ? (text.Length > 0 ? text + "\n\n" + attachmentText : attachmentText)
+            : text;
         var userMsg = new AiMessage
         {
             Role = "user",
-            Content = text.Length > 0 ? text : (attachment != null ? "Lampiran: " + attachment.Name : ""),
+            Content = fullText.Length > 0 ? fullText : (attachment != null ? "Lampiran: " + attachment.Name : ""),
             AttachmentName = attachment?.Name,
             AttachmentMime = attachment?.Mime,
             AttachmentB64 = attachment?.B64,
@@ -984,6 +1306,7 @@ public partial class MainWindow : Window
         }
         AiInput.Text = "";
         _aiAttachment = null;
+        _aiAttachmentText = null;
         AiAttachmentRow.Visibility = Visibility.Collapsed;
         _aiBusy = true;
         RenderAiMessages();
@@ -991,14 +1314,28 @@ public partial class MainWindow : Window
         try
         {
             using var client = new AiClient(_aiSettings);
-            var result = await client.ChatAsync(session.Messages,
-                attachment: attachment != null && userMsg.AttachmentB64 == null ? attachment : null);
+            string reply;
+            int? promptTokens = null, completionTokens = null;
+            if (MdmSettings.Load().AiAgentEnabled)
+            {
+                // v0.6.0: mode agen — alat dipanggil model, tiap alat minta izin.
+                var agent = new AiAgent(client, BuildAiTools(), ConfirmAiToolCallAsync);
+                reply = await agent.RunAsync(fullText.Length > 0 ? fullText : "Lampiran: " + (attachment?.Name ?? ""), session.Messages.Take(session.Messages.Count - 1).ToList());
+            }
+            else
+            {
+                var result = await client.ChatAsync(session.Messages,
+                    attachment: attachment != null && userMsg.AttachmentB64 == null ? attachment : null);
+                reply = result.Text;
+                promptTokens = result.PromptTokens;
+                completionTokens = result.CompletionTokens;
+            }
             session.Messages.Add(new AiMessage
             {
                 Role = "assistant",
-                Content = result.Text.Length == 0 ? "(AI tidak mengembalikan teks.)" : result.Text,
-                PromptTokens = result.PromptTokens,
-                CompletionTokens = result.CompletionTokens,
+                Content = reply.Length == 0 ? "(AI tidak mengembalikan teks.)" : reply,
+                PromptTokens = promptTokens,
+                CompletionTokens = completionTokens,
             });
         }
         catch (Exception ex)
@@ -1014,6 +1351,125 @@ public partial class MainWindow : Window
         RenderAiMessages();
     }
 
+    /// <summary>Alat mode agen (v0.6.0): hanya baca + antre/jeda/lanjut unduhan.</summary>
+    private List<AiTool> BuildAiTools()
+    {
+        return new List<AiTool>
+        {
+            new("page_info", "Info halaman browser saat ini (URL + judul).", _ =>
+                Task.FromResult("Halaman saat ini: " + (_activeTab?.Browser.Address ?? "(tidak ada)") + " — " + (_activeTab?.Title ?? ""))),
+            new("list_downloads", "Daftar unduhan (judul + status). Argumen: filter (opsional: active/queued/completed/failed).", args =>
+            {
+                var filter = args.TryGetValue("filter", out var f) ? f : "";
+                var jobs = _downloads.Jobs.Where(j => filter switch
+                {
+                    "active" => j.Status == DownloadStatus.Downloading,
+                    "queued" => j.Status == DownloadStatus.Queued,
+                    "completed" => j.Status == DownloadStatus.Completed,
+                    "failed" => j.Status == DownloadStatus.Failed,
+                    _ => true,
+                }).ToList();
+                return Task.FromResult(jobs.Count == 0
+                    ? "Tidak ada unduhan."
+                    : string.Join("\n", jobs.Select(j => $"{j.Title} — {j.Status} ({(int)(j.Progress * 100)}%)")));
+            }),
+            new("pause_download", "Jeda unduhan yang judulnya mengandung teks argumen 'title'.", args =>
+            {
+                var q = args.TryGetValue("title", out var t) ? t : "";
+                var job = _downloads.Jobs.FirstOrDefault(j => j.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
+                if (job == null) return Task.FromResult($"Tidak ada unduhan dengan judul mengandung '{q}'.");
+                _downloads.Pause(job);
+                return Task.FromResult("Dijeda: " + job.Title);
+            }),
+            new("resume_download", "Lanjutkan unduhan yang judulnya mengandung teks argumen 'title'.", args =>
+            {
+                var q = args.TryGetValue("title", out var t) ? t : "";
+                var job = _downloads.Jobs.FirstOrDefault(j => j.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
+                if (job == null) return Task.FromResult($"Tidak ada unduhan dengan judul mengandung '{q}'.");
+                _downloads.Resume(job);
+                return Task.FromResult("Dilanjutkan: " + job.Title);
+            }),
+            new("enqueue_link", "Antre unduhan dari link (argumen 'url'): resolve lalu antre kandidat pertama.", async args =>
+            {
+                var url = args.TryGetValue("url", out var u) ? u : "";
+                if (string.IsNullOrWhiteSpace(url)) return "Argumen 'url' kosong.";
+                try
+                {
+                    var settings = MdmSettings.Load();
+                    var result = await LinkResolver.ResolveLinkAsync(url, settings.TeraboxNdus, settings.CobaltInstance);
+                    var c = result.Candidates.FirstOrDefault();
+                    if (c == null) return "Tidak ada media yang bisa diunduh dari link itu.";
+                    var job = _downloads.Enqueue(c.Title, c.Url, c.Ext, c.Size, LinkResolver.PlatformLabel(result.Platform), c.Quality);
+                    return $"Diantre: {job.Title} ({LinkResolver.PlatformLabel(result.Platform)})";
+                }
+                catch (Exception ex)
+                {
+                    return "Gagal resolve link: " + ex.Message;
+                }
+            }),
+        };
+    }
+
+    /// <summary>Konfirmasi per panggilan alat (v0.6.0): MessageBox Ya/Tidak di UI thread.</summary>
+    private Task<bool> ConfirmAiToolCallAsync(AiToolCall call)
+    {
+        var args = string.Join(", ", call.Args.Select(kv => $"{kv.Key}={kv.Value}"));
+        var result = MessageBox.Show(
+            $"Alat: {call.Name}\nArgumen: {args}\n\nIzinkan AI memakai alat ini?",
+            "AI meminta izin memakai alat",
+            MessageBoxButton.YesNo, MessageBoxImage.Question);
+        return Task.FromResult(result == MessageBoxResult.Yes);
+    }
+
+    private void AiAgentCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        var settings = MdmSettings.Load();
+        settings.AiAgentEnabled = AiAgentCheck.IsChecked == true;
+        settings.Save();
+        StatusText.Text = settings.AiAgentEnabled
+            ? "Mode agen aktif — tiap alat AI minta izin dulu."
+            : "Mode agen mati.";
+    }
+
+    // --- Input suara (v0.6.0): rekam mic lewat ffmpeg, transkrip via Whisper ---
+
+    private async void AiMic_Click(object sender, RoutedEventArgs e)
+    {
+        if (_voiceInput.IsRecording)
+        {
+            AiMicButton.Content = "🎙";
+            StatusText.Text = "Mentranskrip rekaman…";
+            var whisper = new WhisperClient(_aiSettings);
+            var (text, error) = await _voiceInput.StopAndTranscribeAsync(whisper);
+            if (error != null)
+            {
+                StatusText.Text = "Input suara gagal: " + error;
+                return;
+            }
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                AiInput.Text = AiInput.Text.Length == 0 ? text : AiInput.Text + " " + text;
+                AiInput.CaretIndex = AiInput.Text.Length;
+            }
+            StatusText.Text = "Transkrip selesai.";
+            return;
+        }
+        if (!new AiClient(_aiSettings).Configured)
+        {
+            ShowAiSettings();
+            StatusText.Text = "Isi base URL + kunci API dulu (tab AI → Pengaturan) — transkrip memakai provider yang sama.";
+            return;
+        }
+        var (ok, startError) = await _voiceInput.StartRecordingAsync();
+        if (!ok)
+        {
+            StatusText.Text = "Input suara gagal: " + startError;
+            return;
+        }
+        AiMicButton.Content = "⏹";
+        StatusText.Text = "Merekam… ketuk ⏹ untuk berhenti dan transkrip.";
+    }
+
     private async Task PersistAiAsync()
     {
         if (_aiCurrent == null) return;
@@ -1023,19 +1479,47 @@ public partial class MainWindow : Window
         await Task.Run(() => AiSessionStore.Save(_aiSessions));
     }
 
-    private void AiAttach_Click(object sender, RoutedEventArgs e)
+    private async void AiAttach_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new Microsoft.Win32.OpenFileDialog
         {
             Title = "Lampirkan foto/file",
-            Filter = "Semua file|*.*|Gambar|*.jpg;*.jpeg;*.png;*.webp;*.heic|Teks|*.txt;*.md;*.json;*.csv;*.log;*.dart;*.swift;*.py;*.js",
+            Filter = "Semua file|*.*|Gambar|*.jpg;*.jpeg;*.png;*.webp;*.heic|Video|*.mp4;*.mov;*.webm;*.mkv;*.m4v|ZIP|*.zip|Teks|*.txt;*.md;*.json;*.csv;*.log;*.dart;*.swift;*.py;*.js",
         };
         if (dlg.ShowDialog() != true) return;
+        var ext = Path.GetExtension(dlg.FileName).ToLowerInvariant();
         try
         {
-            _aiAttachment = AiAttachment.Prepare(dlg.FileName);
-            AiAttachmentName.Text = "📎 " + _aiAttachment.Name;
-            AiAttachmentRow.Visibility = Visibility.Visible;
+            // v0.6.0: lampiran video (frame kunci + transkrip) / ZIP (teks dari entri).
+            if (ext is ".mp4" or ".mov" or ".webm" or ".mkv" or ".m4v")
+            {
+                AiAttachmentName.Text = "📎 " + Path.GetFileName(dlg.FileName) + " — memproses video…";
+                AiAttachmentRow.Visibility = Visibility.Visible;
+                var whisper = new WhisperClient(_aiSettings);
+                var prepared = await AttachmentProcessor.PrepareVideoAsync(dlg.FileName, whisper);
+                _aiAttachment = prepared.Images.FirstOrDefault();
+                _aiAttachmentText = prepared.TextContent;
+                AiAttachmentName.Text = "📎 " + Path.GetFileName(dlg.FileName) + $" ({prepared.Images.Count} frame" +
+                    (prepared.TextContent != null ? " + transkrip)" : ")");
+                if (_aiAttachment == null && _aiAttachmentText == null)
+                    StatusText.Text = "Video tidak bisa diproses (butuh ffmpeg + Whisper).";
+            }
+            else if (ext == ".zip")
+            {
+                AiAttachmentName.Text = "📎 " + Path.GetFileName(dlg.FileName) + " — mengekstrak ZIP…";
+                AiAttachmentRow.Visibility = Visibility.Visible;
+                var prepared = await AttachmentProcessor.PrepareZipAsync(dlg.FileName);
+                _aiAttachment = null;
+                _aiAttachmentText = prepared.TextContent;
+                AiAttachmentName.Text = "📎 " + Path.GetFileName(dlg.FileName) + " (teks ZIP)";
+            }
+            else
+            {
+                _aiAttachment = AiAttachment.Prepare(dlg.FileName);
+                _aiAttachmentText = null;
+                AiAttachmentName.Text = "📎 " + _aiAttachment.Name;
+                AiAttachmentRow.Visibility = Visibility.Visible;
+            }
         }
         catch (Exception ex)
         {
@@ -1046,6 +1530,7 @@ public partial class MainWindow : Window
     private void AiClearAttachment_Click(object sender, RoutedEventArgs e)
     {
         _aiAttachment = null;
+        _aiAttachmentText = null;
         AiAttachmentRow.Visibility = Visibility.Collapsed;
     }
 
@@ -1256,7 +1741,7 @@ public partial class MainWindow : Window
             _debridKeyBoxes[svc] = box;
             DebridKeysBox.Children.Add(box);
         }
-        ToolsAbout.Text = "Mister Download Manager v0.5.0 — port native (Windows WPF, Linux GTK, Android Kotlin) dari MDM iOS (Swift/SwiftUI).\n\nYang sudah ada: browser + downloader (YouTube, MEGA, Terabox, sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan + AI + kata sandi + QR + forensik + berbagi file WiFi.\n\nYang belum di-port: pemutar media / musik (slice 4, ditunda atas arahan Ruslim).";
+        ToolsAbout.Text = "Mister Download Manager v0.6.0 — port native (Windows WPF, Linux GTK, Android Kotlin) dari MDM iOS (Swift/SwiftUI).\n\nYang sudah ada: browser + downloader (YouTube, MEGA, Terabox, sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan + AI + kata sandi + QR + forensik + berbagi file WiFi.\n\nYang belum di-port: pemutar media / musik (slice 4, ditunda atas arahan Ruslim).";
         RefreshToolsCards();
         RefreshToolsPage();
     }

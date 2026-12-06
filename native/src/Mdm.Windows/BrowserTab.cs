@@ -16,4 +16,8 @@ public sealed class BrowserTab
     public required ChromiumWebBrowser Browser { get; init; }
     public required BrowserBridge Bridge { get; init; }
     public string Title { get; set; } = "Tab baru";
+    /// <summary>Tab incognito (v0.6.0, port iOS): konteks request terpisah tanpa cache persisten, tidak dicatat riwayat/ClosedTabStack.</summary>
+    public bool IsIncognito { get; init; }
+    /// <summary>Id grup tab (v0.6.0, port iOS); null = tanpa grup.</summary>
+    public string? GroupId { get; set; }
 }
