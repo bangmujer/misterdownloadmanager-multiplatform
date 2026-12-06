@@ -1,14 +1,14 @@
 <p align="center">
-  <img src="assets/logo.png" width="128" alt="Mister Download Manager">
+  <img src="native/installer/linux/misterdownloadmanager.png" width="128" alt="Mister Download Manager">
 </p>
 
 # Mister Download Manager — Multiplatform
 
 [![MDM multiplatform](https://github.com/bangmujer/misterdownloadmanager-multiplatform/actions/workflows/build.yml/badge.svg)](https://github.com/bangmujer/misterdownloadmanager-multiplatform/actions/workflows/build.yml)
 
-A Flutter port of [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios) (Swift) — one codebase, three platforms. Browser + downloader + download history. iOS and macOS are not built in this repo; they have their own Swift app in [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios).
+Native apps — a port of [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios) (Swift) to three native platforms: **Android** (Kotlin + system WebView), **Windows** (C# WPF + Chromium via CefSharp), **Linux** (C# GtkSharp + CEF, sharing the same C# core library as Windows). Browser + downloader + download history. iOS and macOS are not built in this repo; they have their own Swift app in [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios).
 
-> **v0.4.0 — going native:** all three platforms are being rewritten as native apps in this same repo, and Flutter is retired once they reach parity: **Windows** = C# WPF (.NET 8) + Chromium via CefSharp, **Linux** = C# GtkSharp (GTK 3) + CEF sharing the same C# core library as Windows, **Android** = Kotlin + system WebView (Chromium). The Flutter code stays in the repo and its builds keep shipping until the native apps are green in CI.
+> **v0.4.0 — gone native:** the Flutter port was retired in v0.4.0 and removed from this repo (slice 6). The native apps are the release now: Windows = C# WPF (.NET 8) + CefSharp, Linux = C# GtkSharp (GTK 3) + CEF via CefGlue, Android = Kotlin + system WebView.
 
 ## Overview
 
@@ -17,29 +17,29 @@ Paste any link and download it: YouTube, MEGA, Terabox, Facebook / Instagram / T
 ## Key Features
 
 - **Browser** — full WebView everywhere, native per platform (v0.4.0): Android (system WebView), Windows (Chromium via CefSharp), Linux (CEF 120 via CefGlue, off-screen rendering). Same 13 shared userscripts on all three (JS→native bridge `MdmLog` / `MdmMedia` / `MdmShare`): Safari-style collapsing bottom chrome, host pill, floating DevTools + media buttons, userscripts (Gallery Unlock, AdBlock, timer bypass with 3 modes, Terabox cleanup + "Unduh di MDM" share button), lift script that keeps bottom bars and dialogs reachable, AI panel to ask about the current page.
-- **Downloads** — queue with pause/resume and persistence, multi-connection downloads, MEGA files + folders (AES-128-CTR, fixed key unmerge), Terabox browsing, torrents (.torrent + magnet, DHT metadata), 5 debrid services, archive extraction (ZIP/TAR/TAR.GZ), YouTube search (Video | Music) with auto-merge of video+audio via ffmpeg. Native v0.4.0 (slice 2): Downloads / History / File Saya tabs wired on Windows (WPF), Linux (GTK) and Android (Kotlin) — same queue (`mdm_download_queue.json`) and history (`finallink_history.json`) formats as the Flutter app; the browser's "Unduh video" button enqueues the last detected media.
-- **Media & Music** — video/audio player (mpv), Spotify-style Music tab, mini player bar, My Files (browse the download folder, play, share, delete).
-- **AI** — OpenAI-compatible chat (bring your own key), saved sessions, one image/file attachment per question (photos downscaled to JPEG ≤1600px, EXIF stripped), voice input, token usage shown.
-- **Tools** — password manager (encrypted on-device, browser autofill), QR scanner (camera or image file), web forensics (headers, cookies, scripts, localStorage, fingerprint probes), page-source download, userscript manager (import .js).
-- **Desktop (Windows/Linux)** — sectioned sidebar with an active-download badge, two-column Downloads (queue left, details right).
+- **Downloads** — queue with pause/resume and persistence, multi-connection downloads, MEGA files + folders (AES-128-CTR, fixed key unmerge), Terabox browsing, torrents (.torrent + magnet, DHT metadata), 5 debrid services, YouTube search (Video | Music) with muxed (≤720p) + audio-only streams. Native v0.4.0 (slice 2): Downloads / History / File Saya tabs wired on Windows (WPF), Linux (GTK) and Android (Kotlin) — same queue (`mdm_download_queue.json`) and history (`finallink_history.json`) formats carried over from the retired Flutter app (v0.3.0); the browser's "Unduh video" button enqueues the last detected media. Native v0.4.0 (slice 3): Tempel Link on the Downloads page of all three platforms — paste any link, pick a candidate, download it (YouTube, MEGA incl. folders with real AES-128-CTR decrypt, Terabox, torrent, debrid, cloud, Cobalt social, short links, direct files); settings for the Terabox ndus cookie, Cobalt instance, and debrid keys. Not ported yet: video+audio merge via ffmpeg (only muxed + audio-only are offered) and archive extraction (ZIP/TAR/TAR.GZ).
+- **Media & Music** — video/audio player (mpv), Spotify-style Music tab, mini player bar, My Files (browse the download folder, play, share, delete). **Not ported yet (slice 4, parked):** the native apps have no media player — the Music tab is a placeholder and My Files opens media with the system app.
+- **AI** — OpenAI-compatible chat (bring your own key), saved sessions, one image/file attachment per question (photos downscaled to JPEG ≤1600px, EXIF stripped), voice input, token usage shown. Native v0.4.0 (slice 5): real AI tab on Windows (WPF), Linux (GTK) and Android (Kotlin) — sessions + settings (base URL, key, model picker) + token line; replies are plain text (no markdown renderer on native); image attachments are resized ≤1600px JPEG q85 on Android, sent as-is on desktop; voice input not ported.
+- **Tools** — password manager (encrypted on-device, browser autofill), QR scanner (camera or image file), web forensics (headers, cookies, scripts, localStorage, fingerprint probes), page-source download, userscript manager (import .js). Native v0.4.0 (slice 5): real Tools tab on all three platforms — connections 8/16/32/48/60, Terabox ndus + Cobalt settings, 6 platform notes, clear history, and the five tools as windows/dialogs/fragments (Passwords with generator + autofill, QR with camera on Android / PNG-only decode on desktop, Forensics with live network recording + HAR/cURL/JSON/HTML export, WiFi file sharing with QR + token, Userscripts with 11 builtin toggles + custom .js import). File Saya is now a full file manager on all three platforms (subfolders, search, sort by date/name/size, open, share, delete, WiFi share button).
+- **Desktop (Windows/Linux)** — sidebar navigation (6 tabs), Downloads / History / AI / Tools pages; the browser is the default tab.
 
 See [FEATURES.md](FEATURES.md) for the full list.
 
 ## Platform Compatibility
 
-| Platform | Logo | Status v0.2.0 |
+| Platform | Logo | Status v0.4.0 |
 | --- | --- | --- |
-| Android | <img src="android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="32"> | APK (fat: arm64-v8a, armeabi-v7a, x86_64) |
-| Windows | <img src="assets/logo-windows.png" width="32"> | Setup .exe — Inno Setup |
-| Linux | <img src="linux/app_icon.png" width="32"> | .deb amd64 |
+| Android | <img src="android-native/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="32"> | APK (arm64-v8a, armeabi-v7a, x86, x86_64; debug build) |
+| Windows | <img src="native/installer/linux/misterdownloadmanager.png" width="32"> | Setup .exe — Inno Setup |
+| Linux | <img src="native/installer/linux/misterdownloadmanager.png" width="32"> | .deb amd64 |
 
 - **Android** 7.0 (API 24) or later. The APK is signed with the debug key — allow "Install unknown apps".
 - **Windows** 10 or later, 64-bit (x64). The installer is unsigned — SmartScreen may warn.
-- **Linux** 64-bit (x64), Debian/Ubuntu (.deb), needs GTK 3.
+- **Linux** 64-bit (x64), Debian/Ubuntu (.deb), needs GTK 3 + CEF system libraries (pulled in automatically by the .deb).
 
 ## Installation
 
-Every green push to `main` publishes the same three files in the [`latest` release](https://github.com/bangmujer/misterdownloadmanager-multiplatform/releases/tag/latest) and in the versioned release (e.g. `v0.2.0`):
+Every green push to `main` publishes the same three files in the [`latest` release](https://github.com/bangmujer/misterdownloadmanager-multiplatform/releases/tag/latest) and in the versioned release (e.g. `v0.4.0`):
 
 ```text
 https://github.com/bangmujer/misterdownloadmanager-multiplatform/releases/download/latest/MisterDownloadManager.apk
@@ -56,19 +56,17 @@ https://github.com/bangmujer/misterdownloadmanager-multiplatform/releases/downlo
 See [BUILDING.md](BUILDING.md). In short:
 
 ```sh
-flutter pub get
-flutter analyze --no-fatal-infos
-flutter test
-flutter build apk --release        # Android
-flutter build windows --release    # Windows
-flutter build linux --release      # Linux
+dotnet build native/Mdm.sln -c Release
+dotnet publish native/src/Mdm.Windows/Mdm.Windows.csproj -c Release -r win-x64 --self-contained true -o publish-windows-native   # Windows
+dotnet publish native/src/Mdm.Linux/Mdm.Linux.csproj -c Release -r linux-x64 --self-contained true -o publish-linux-native     # Linux
+cd android-native && bash gradlew assembleDebug   # Android
 ```
 
-CI builds all three on every push to `main` (Flutter 3.47.7) and publishes `v<version>` + `latest` releases.
+CI builds all three native apps on every push to `main` (.NET 8 + JDK 17, no Flutter) and publishes `v<version>` + `latest` releases.
 
 ## Limitations
 
-Honest limits, not missing features: AdBlock in the WebView hides elements only (no network-level blocking); on Linux the WebView has no JS return values and early page fetches can escape the forensics recorder (see LIMITATIONS.md); Chrome-extension install on Windows waits for a custom WebView2 plugin; YouTube high-quality video needs ffmpeg to merge video+audio; some YouTube requests may ask for bot verification (PoToken). Full list: [LIMITATIONS.md](LIMITATIONS.md).
+Honest limits, not missing features: AdBlock in the WebView hides elements only (no network-level blocking); the forensics recorder injects at page load end, so network activity in the first moments of a page can escape recording (see LIMITATIONS.md); Chrome-extension install is not supported in the native browsers (CefSharp/CEF) — use userscripts (.js); YouTube offers muxed (≤720p) + audio-only streams only — video+audio merge via ffmpeg is not ported yet; some YouTube requests may ask for bot verification (PoToken). Full list: [LIMITATIONS.md](LIMITATIONS.md).
 
 ## Privacy & Security
 
@@ -84,4 +82,4 @@ History lives in a local JSON file, settings in SharedPreferences, passwords and
 
 ## License & Credits
 
-GPL-3.0 — see [LICENSE](LICENSE). Port of [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios) by Bang Mujer. YouTube via [youtube_explode_dart](https://pub.dev/packages/youtube_explode_dart), torrents via [dtorrent_task](https://pub.dev/packages/dtorrent_task), media via [media_kit](https://pub.dev/packages/media_kit), social downloads via [Cobalt](https://cobalt.tools/).
+GPL-3.0 — see [LICENSE](LICENSE). Port of [MDM iOS](https://github.com/bangmujer/misterdownloadmanager-ios) by Bang Mujer. YouTube via [YoutubeExplode](https://github.com/Tyrrrz/YoutubeExplode) (.NET) + Innertube HTTP (Kotlin), torrents via [MonoTorrent](https://github.com/mono/MonoTorrent) (C#) + a hand-written BitTorrent client (Kotlin), social downloads via [Cobalt](https://cobalt.tools/).

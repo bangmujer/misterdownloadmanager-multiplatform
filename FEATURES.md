@@ -1,10 +1,10 @@
-# Features — Mister Download Manager (multiplatform) v0.2.0
+# Features — Mister Download Manager (multiplatform) v0.4.0 (native)
 
-Every feature below is implemented in the code. Anything not listed here is not in the app.
+Every feature below is implemented in the code. Anything not listed here is not in the app. Features marked **not ported yet** exist in the retired Flutter app (v0.3.0) but not in the native apps.
 
 ## Browser
 
-- WebView on Android (webview_flutter), Windows (WebView2), Linux (CEF 149) — one controller abstraction, same userscripts and JS channels on all three (Linux bridges JS→Dart through a loopback HTTP server because CEF rejects wildcard channel origins).
+- WebView on Android (system WebView), Windows (Chromium via CefSharp 156), Linux (CEF 120 via CefGlue, off-screen rendering) — same 13 shared userscripts and the same 3 JS channels (`MdmLog` / `MdmMedia` / `MdmShare`) on all three: Windows binds them with CefSharp's JavaScript object repository, Linux with a V8 extension + process message (CefGlue has no message router), Android with `addJavascriptInterface`. No loopback bridge anywhere.
 - Safari-style collapsing bottom chrome: full bar (64px) collapses to a host pill (44px) on scroll down, expands on scroll up / top / address focus.
 - Address pill (Via-style): tap the pill to open the address field with the whole URL selected.
 - "Unduh link ini" sends the current page URL to the Unduh tab resolver.
@@ -17,14 +17,14 @@ Every feature below is implemented in the code. Anything not listed here is not 
 ## Downloads
 
 - Link resolver: short links followed to the final URL, then the media resolved per service.
-- YouTube: search (Video | Music), muxed streams (≤720p), audio-only, video-only + audio auto-merge via ffmpeg; PoToken/BotGuard failures shown as a friendly error.
+- YouTube: search (Video | Music), muxed streams (≤720p), audio-only; PoToken/BotGuard failures shown as a friendly error. Video-only + audio auto-merge via ffmpeg: **not ported yet** (slice 3 offers muxed + audio-only only).
 - MEGA: public file links + folder browsing (share-key decryption), AES-128-CTR decrypt, resume by restart.
 - Terabox: share links, folder navigation, `ndus` login cookie for listing.
 - Social (via Cobalt): Facebook, Instagram, Threads, X, TikTok.
 - Cloud: Dropbox, Google Drive, MediaFire, PixelDrain, GoFile.
-- Torrents: .torrent files + magnet links (DHT metadata), peer download, pause/resume/stop.
+- Torrents: .torrent files + magnet links (DHT metadata on desktop via MonoTorrent; Android uses a hand-written client — magnets without trackers fail with a clear message, no DHT), peer download, pause/resume/stop.
 - Debrid: Real-Debrid, AllDebrid, Premiumize, TorBox, Mega-Debrid (keys in secure storage).
-- Archives: extract ZIP, TAR, TAR.GZ into a same-named subfolder.
+- Archives: extract ZIP, TAR, TAR.GZ into a same-named subfolder. **Not ported yet.**
 - Queue: max 3 concurrent downloads, pause/resume (HTTP Range), persistence across restarts, per-job progress + speed, clear completed.
 - Multi-connection: 8–60 parallel connections per file (default 32), empty segments retried once, falls back to 1 connection when the server ignores Range.
 - Android foreground service: notification with progress + speed while downloading.
@@ -32,9 +32,11 @@ Every feature below is implemented in the code. Anything not listed here is not 
 ## History & Files
 
 - History: title, service, size, date; share or delete (deletes the file too).
-- My Files: browse the download folder (subfolders, search, sort by name/date/size), play media, share, delete, open with the system app (desktop).
+- My Files: browse the download folder (subfolders, search, sort by name/date/size), play media, share, delete, open with the system app (desktop). In the native apps, "play" opens the file with the system app (no built-in player yet — slice 4, parked).
 
 ## Media & Music
+
+**Not ported yet (slice 4, parked).** The native apps have no media player and the Music tab is a placeholder. The retired Flutter app had:
 
 - Player (mpv via media_kit): full-screen video or audio, seek slider, volume, previous/next, auto-advance, shuffle + repeat (off/all/one).
 - Mini player bar above the tab bar while something plays.
@@ -43,13 +45,13 @@ Every feature below is implemented in the code. Anything not listed here is not 
 ## AI
 
 - OpenAI-compatible chat (bring your own key + base URL + model; model list from `/v1/models`).
-- Sessions saved locally; one image/file attachment per question (photos downscaled to JPEG ≤1600px, EXIF stripped when compression is on; small text files included as text).
-- Voice input (speech-to-text), Markdown answers, prompt/completion token counts.
+- Sessions saved locally; one image/file attachment per question (photos downscaled to JPEG ≤1600px, EXIF stripped when compression is on; small text files included as text). On desktop the native apps send image attachments as-is (no resize); Android resizes to ≤1600px JPEG q85.
+- Voice input (speech-to-text), Markdown answers, prompt/completion token counts. **Not ported yet in the native apps:** voice input; answers render as plain text (no markdown renderer).
 
 ## Tools
 
 - Password manager: encrypted on-device, add/edit/delete/search, copy, generate 16-char passwords, browser autofill.
-- QR scanner: camera (mobile) or image file (all platforms), URLs open in the browser.
+- QR scanner: camera (mobile) or image file (all platforms), URLs open in the browser. On desktop the native QR decode reads PNG files only (JPEG scan is Android-only).
 - Web forensics: page info, HTTP headers, cookies, scripts, localStorage keys, fingerprint probes (canvas, WebGL, plugins, hardware) — plus a live recorder (fetch/XHR, WebSocket, crypto.subtle, EME/DRM, JWT, m3u8 keys), API endpoint grouping, storage snapshot + diff, secret scanning, HAR / cURL / JSON / HTML export.
 - WiFi file sharing: serve the Downloads folder over LAN (QR + URL, per-start pairing token).
 - Save page offline: full page + resources as index.html + ZIP.
@@ -58,6 +60,6 @@ Every feature below is implemented in the code. Anything not listed here is not 
 
 ## Desktop (Windows/Linux)
 
-- Sectioned sidebar (NavigationRail) with an active-download badge on Unduh.
-- Two-column Downloads: queue on the left, selected section on the right.
+- Sidebar navigation (6 tabs: Browser, Unduhan, Riwayat, Musik, AI, Tools).
+- Downloads / History / AI / Tools as full pages; the browser is the default tab.
 - Per-platform themes: Android Material 3, Windows Fluent (approximation), Linux Adwaita (approximation).
