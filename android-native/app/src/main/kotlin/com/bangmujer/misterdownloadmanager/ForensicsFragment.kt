@@ -49,6 +49,8 @@ class ForensicsFragment : Fragment() {
     private var secretHits: List<SecretHit> = emptyList()
     private var scanningSecrets = false
     private var exportMsg = ""
+    private var diffBaseline: List<ForensicEvent>? = null
+    private var diffText = ""
     private var loaded = false
 
     override fun onCreateView(
@@ -226,6 +228,11 @@ class ForensicsFragment : Fragment() {
         section("crypto.subtle (${store.cryptoEvents.size})",
             if (store.cryptoEvents.isEmpty()) listOf("(tidak ada)")
             else store.cryptoEvents.map { it.summary })
+        // v0.7.0 Batch D: intercept + breakpoint yang terekam.
+        val ibEvents = store.events.filter { it.kind == "intercept" || it.kind == "breakpoint" }
+        section("Intercept & breakpoint (${ibEvents.size})",
+            if (ibEvents.isEmpty()) listOf("(tidak ada — buat aturan di Tools → Intercept)")
+            else ibEvents.reversed().take(15).map { it.summary })
 
         val snapTitle = TextView(ctx)
         snapTitle.text = "Snapshot storage"
@@ -288,6 +295,7 @@ class ForensicsFragment : Fragment() {
         }
         exportBtn("Simpan JSON", true) { saveReport("json"); render() }
         exportBtn("Simpan HTML", true) { saveReport("html"); render() }
+        exportBtn("Simpan DRM", true) { saveReport("drm"); render() }
         exportBtn("Hapus rekaman", store.events.isNotEmpty()) {
             store.clear()
             exportMsg = "Rekaman dihapus."
@@ -297,8 +305,48 @@ class ForensicsFragment : Fragment() {
         if (exportMsg.isNotEmpty()) {
             val tv = TextView(ctx); tv.text = exportMsg; container.addView(tv)
         }
+        // v0.7.0 Batch D: diff rekaman (baseline vs sekarang).
+        val diffTitle = TextView(ctx)
+        diffTitle.text = "Diff rekaman"
+        diffTitle.setTypeface(null, android.graphics.Typeface.BOLD)
+        diffTitle.setPadding(0, 24, 0, 4)
+        container.addView(diffTitle)
+        val diffRow = LinearLayout(ctx)
+        diffRow.orientation = LinearLayout.HORIZONTAL
+        val baseBtn = Button(ctx).apply { text = "Jadikan baseline" }
+        baseBtn.setOnClickListener {
+            diffBaseline = store.events.toList()
+            diffText = "Baseline disimpan (${diffBaseline!!.size} event). Lakukan aksi di halaman, lalu bandingkan."
+            render()
+        }
+        diffRow.addView(baseBtn)
+        val cmpBtn = Button(ctx).apply {
+            text = "Bandingkan dengan sekarang"
+            isEnabled = diffBaseline != null
+        }
+        cmpBtn.setOnClickListener {
+            val base = diffBaseline ?: return@setOnClickListener
+            val d = ForensicDiff.compute(base, store.events)
+            diffText = if (d.isEmpty) {
+                "Tidak ada perbedaan."
+            } else {
+                val parts = mutableListOf<String>()
+                if (d.endpointsAdded.isNotEmpty()) parts.add("Endpoint baru: ${d.endpointsAdded.joinToString(", ")}")
+                if (d.endpointsRemoved.isNotEmpty()) parts.add("Endpoint hilang: ${d.endpointsRemoved.joinToString(", ")}")
+                if (d.tokensAdded.isNotEmpty()) parts.add("Token baru: ${d.tokensAdded.joinToString(", ")}")
+                if (d.cookiesAdded.isNotEmpty()) parts.add("Cookie baru: ${d.cookiesAdded.joinToString(", ")}")
+                if (d.hmacAdded.isNotEmpty()) parts.add("Kripto baru: ${d.hmacAdded.joinToString(", ")}")
+                parts.joinToString("\n")
+            }
+            render()
+        }
+        diffRow.addView(cmpBtn)
+        container.addView(diffRow)
+        if (diffText.isNotEmpty()) {
+            val tv = TextView(ctx); tv.text = diffText; container.addView(tv)
+        }
         val note = TextView(ctx)
-        note.text = "Perekam hanya mengamati: request tidak dicegat/diubah, tidak ada breakpoint, tidak ada tangkapan PDF halaman penuh, dan tidak ada Capture All seperti iOS — WebView tidak menyediakan API-nya."
+        note.text = "Intercept & breakpoint hanya berlaku untuk fetch/XHR — navigasi, gambar, dan WebSocket tidak lewat aturan. Request di awal load (sebelum skrip terpasang) tidak kena aturan. Nama cookie di diff hanya dari header Cookie eksplisit — cookie HttpOnly/otomatis tidak terlihat dari JS."
         note.setTextColor(0xFF888888.toInt())
         note.setPadding(0, 24, 0, 0)
         container.addView(note)
@@ -374,6 +422,10 @@ class ForensicsFragment : Fragment() {
             if (kind == "json") {
                 val file = File(dir, "$base-forensik.json")
                 file.writeText(store.toJsonReport(url, title).toString())
+                exportMsg = "Tersimpan: ${file.absolutePath}"
+            } else if (kind == "drm") {
+                val file = File(dir, "$base-forensik-drm.html")
+                file.writeText(DrmReport.buildHtml(store.host, store.events))
                 exportMsg = "Tersimpan: ${file.absolutePath}"
             } else {
                 val file = File(dir, "$base-forensik.html")

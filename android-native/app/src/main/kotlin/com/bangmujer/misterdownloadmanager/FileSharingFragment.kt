@@ -40,8 +40,9 @@ class FileSharingFragment : Fragment() {
 
     private fun startServer() {
         val ctx = requireContext()
-        val dir = (requireActivity() as MainActivity).downloadManager.downloadDir
-        val srv = FileSharingServer(dir)
+        val activity = requireActivity() as MainActivity
+        val dir = activity.downloadManager.downloadDir
+        val srv = FileSharingServer(dir, DownloadManagerRemoteControl(activity.downloadManager, MdmSettings(ctx)))
         val url = srv.start()
         server = srv
         if (url == null) {

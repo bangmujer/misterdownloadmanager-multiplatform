@@ -3,6 +3,7 @@ package com.bangmujer.misterdownloadmanager
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.os.Bundle
+import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -10,12 +11,17 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.Spinner
 import android.widget.TextView
 import androidx.fragment.app.Fragment
 import com.bangmujer.misterdownloadmanager.databinding.FragmentBrowserBinding
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Tab Browser: WebView sistem (Chromium) + address bar + tombol navigasi.
@@ -39,13 +45,31 @@ class BrowserFragment : Fragment() {
         /** Incognito (v0.6.0): tanpa cache persisten, tidak dicatat saat ditutup. */
         var isIncognito: Boolean = false,
         /** Grup tab (v0.6.0): id grup, atau null = tanpa grup. */
-        var groupId: String? = null
+        var groupId: String? = null,
+        /** Tab halaman awal (v0.7.0, port iOS showsStartPage): belum ada URL. */
+        var isStartPage: Boolean = false
     )
 
     private val tabs = mutableListOf<BrowserTab>()
     private val closedTabs = ClosedTabStack()
     private var activeTab: BrowserTab? = null
+    private lateinit var interceptRules: InterceptRuleStore
     private var findText = ""
+    // v0.7.0: halaman awal — mode edit favorit + tampilkan semua favorit.
+    private var editingFavorites = false
+    private var showAllFavorites = false
+    // v0.7.0: cari suara di halaman awal (SpeechRecognizer sistem, pola AiFragment).
+    private var speechRecognizer: android.speech.SpeechRecognizer? = null
+    private var voiceListening = false
+    private var pendingVoiceSearch: android.widget.EditText? = null
+    private val requestMicPermission = registerForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) pendingVoiceSearch?.let { startVoiceSearch(it) }
+        else android.widget.Toast.makeText(
+            requireContext(), "Izin mikrofon diperlukan untuk cari suara.", android.widget.Toast.LENGTH_SHORT
+        ).show()
+    }
 
     companion object {
         private const val HOME_URL = "https://www.google.com"
@@ -60,6 +84,15 @@ class BrowserFragment : Fragment() {
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
     ): View {
         _binding = FragmentBrowserBinding.inflate(inflater, container, false)
+        interceptRules = InterceptRuleStore(requireContext().filesDir).also { it.load() }
+        // v0.7.0 Batch D: breakpoint ditahan → dialog jeda (antrean,
+        // satu dialog sekali jalan; JS auto-lanjut setelah 60 dtk).
+        ForensicStore.onBreakpoint = { _, ev ->
+            activity?.runOnUiThread {
+                bpQueue.add("" to ev)
+                showNextBreakpoint()
+            }
+        }
         val webView: WebView = binding.webView
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
@@ -68,13 +101,16 @@ class BrowserFragment : Fragment() {
         // MdmLog: pertama forensik (rekaman jaringan dll.), sisanya log biasa.
         MdmJsBridge.attach(
             webView,
-            onLog = { msg -> ForensicStore.recordFromJson(msg) },
+            onLog = { msg -> ForensicStore.recordFromJson(msg, activeTabId()) },
             onMedia = { json ->
                 lastMediaJson = json
                 binding.addressBar.hint = "Media: $json"
             },
             onShare = { json ->
                 binding.addressBar.hint = "Share Terabox: $json"
+            },
+            onDevTools = { json ->
+                DevToolsStore.recordFromJson(activeTabId(), json)
             }
         )
         val userscripts = UserscriptManager(requireContext())
@@ -102,9 +138,20 @@ class BrowserFragment : Fragment() {
                 activeTab?.let {
                     it.url = url
                     it.title = view.title ?: it.title
+                    it.isStartPage = false
                 }
+                showStartPage(false)
                 // v0.6.0: terapkan pengaturan situs untuk host ini.
                 applySiteSettingsFor(url)
+                // v0.7.0: terapkan zoom per situs + perbaikan viewport pinch-zoom
+                // + catat riwayat browser (bukan tab incognito).
+                applyZoomFor(url)
+                val tab = activeTab
+                if (tab != null && !tab.isIncognito) {
+                    BrowserHistoryStore.add(requireContext(), tab.title, url)
+                }
+                // v0.7.0 Batch D: push aturan intercept ke halaman.
+                evalPageJsAsync(interceptRules.buildPushScript())
                 // Konteks JS dibuat ulang tiap navigasi — injeksikan lagi.
                 // Skrip menjaga diri dengan flag window.__mdm* per halaman.
                 try {
@@ -125,6 +172,9 @@ class BrowserFragment : Fragment() {
             }
         }
         binding.goButton.setOnClickListener { navigate() }
+        binding.bookmarkButton.setOnClickListener { addBookmark() }
+        binding.readingListButton.setOnClickListener { showReadingListDialog() }
+        binding.printButton.setOnClickListener { printPage() }
         binding.downloadButton.setOnClickListener { downloadLastMedia() }
         binding.autofillButton.setOnClickListener { autofillForCurrentHost() }
         binding.forensicsButton.setOnClickListener {
@@ -159,16 +209,184 @@ class BrowserFragment : Fragment() {
         binding.forwardButton.setOnClickListener { if (webView.canGoForward()) webView.goForward() }
         binding.addressBar.setOnEditorActionListener { _, _, _ -> navigate(); true }
         if (savedInstanceState == null) {
-            val tab = BrowserTab(UUID.randomUUID().toString(), "Tab baru", HOME_URL, null)
+            val tab = BrowserTab(UUID.randomUUID().toString(), "Tab baru", "", null, isStartPage = true)
             tabs.add(tab)
             activeTab = tab
-            webView.loadUrl(HOME_URL)
+            showStartPage(true)
         }
         refreshTabsButton()
         return binding.root
     }
 
     val currentUrl: String get() = _binding?.webView?.url ?: ""
+
+    // --- Akses alat agen AI (v0.7.0 Batch B) ---
+    /** Jalankan blok di UI thread dan tunggu hasilnya (alat AI dipanggil dari thread pekerja). */
+    private fun <T> runOnUiSync(block: () -> T): T? {
+        if (!isAdded) return null
+        val act = activity ?: return null
+        if (Looper.getMainLooper().thread == Thread.currentThread()) return runCatching { block() }.getOrNull()
+        var result: T? = null
+        val latch = CountDownLatch(1)
+        act.runOnUiThread {
+            result = runCatching { block() }.getOrNull()
+            latch.countDown()
+        }
+        latch.await(10, TimeUnit.SECONDS)
+        return result
+    }
+
+    /** Daftar tab untuk alat agen (id, judul, URL, aktif, incognito). */
+    fun tabInfos(): List<AiTabInfo> {
+        val active = activeTab
+        return tabs.map { AiTabInfo(it.id, it.title, it.url, it == active, it.isIncognito) }
+    }
+
+    /** Tab untuk backup (Batch E): bukan tab incognito / halaman awal. */
+    fun backupTabs(): List<BackupTab> =
+        tabs.filter { !it.isStartPage && !it.isIncognito && it.url.isNotEmpty() && it.url != "about:blank" }
+            .map { BackupTab(it.id, it.title, it.url, it.groupId) }
+
+    /** Buka tab-tab hasil restore (Batch E). */
+    fun openRestoredTabs(restored: List<BackupTab>) {
+        for (t in restored) newTab(t.url, groupId = t.groupId)
+    }
+
+    /** Id tab aktif (scope log console DevTools). */
+    fun activeTabId(): String = activeTab?.id ?: ""
+
+    /** Buka URL di tab baru (alat agen open_url). */
+    fun openUrlInNewTab(url: String): String {
+        val ok = runOnUiSync { newTab(url); true } ?: false
+        return if (ok) "Dibuka di tab baru: $url" else "Tab browser tidak tersedia."
+    }
+
+    /** Tutup tab by id (alat agen close_tab). */
+    fun closeTabById(id: String): String {
+        val title = runOnUiSync {
+            val tab = tabs.firstOrNull { it.id == id } ?: return@runOnUiSync null
+            closeTab(tab)
+            tab.title
+        }
+        return if (title != null) "Tab ditutup: $title." else "Tab tidak ditemukan: $id."
+    }
+
+    /** Pindah ke tab by id (alat agen switch_tab). */
+    fun switchToTab(id: String): String {
+        val title = runOnUiSync {
+            val tab = tabs.firstOrNull { it.id == id } ?: return@runOnUiSync null
+            switchTab(tab)
+            tab.title
+        }
+        return if (title != null) "Pindah ke tab: $title." else "Tab tidak ditemukan: $id."
+    }
+
+    /** Evaluasi JS di WebView aktif (alat agen get_page_text/run_javascript/dll). */
+    // v0.7.0 Batch D: eval tanpa menunggu hasil (aman dari thread UI —
+    // evalPageJs mengembalikan "" di thread utama tanpa mengevaluasi).
+    fun evalPageJsAsync(script: String) {
+        val wv = _binding?.webView ?: return
+        if (Looper.getMainLooper().thread == Thread.currentThread()) {
+            wv.evaluateJavascript(script, null)
+        } else {
+            activity?.runOnUiThread { wv.evaluateJavascript(script, null) }
+        }
+    }
+
+    // --- Breakpoint (Batch D): antrean dialog jeda, satu sekali jalan ---
+    private val bpQueue = ArrayDeque<Pair<String, ForensicEvent>>()
+    private var bpDialogOpen = false
+
+    private fun showNextBreakpoint() {
+        if (bpDialogOpen || bpQueue.isEmpty()) return
+        val (scope, ev) = bpQueue.removeFirst()
+        val bpId = ev.detail.optString("bpId", "")
+        if (bpId.isEmpty()) {
+            // Tab sudah ditutup — JS auto-lanjut sendiri setelah 60 dtk.
+            showNextBreakpoint()
+            return
+        }
+        val ctx = requireContext()
+        val urlEdit = android.widget.EditText(ctx).apply { setText(ev.url) }
+        val headersEdit = android.widget.EditText(ctx).apply {
+            setSingleLine(false)
+            val reqH = ev.detail.optJSONObject("reqHeaders")
+            val lines = StringBuilder()
+            if (reqH != null) {
+                for (k in reqH.keys()) {
+                    if (lines.isNotEmpty()) lines.append("\n")
+                    lines.append(k).append(": ").append(reqH.optString(k, ""))
+                }
+            }
+            setText(lines.toString())
+            minLines = 3
+        }
+        val bodyEdit = android.widget.EditText(ctx).apply {
+            setSingleLine(false)
+            setText(ev.detail.optString("reqBody", ""))
+            minLines = 3
+        }
+        val layout = android.widget.LinearLayout(ctx).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 0)
+            addView(android.widget.TextView(ctx).apply { text = "${ev.summary}" })
+            addView(android.widget.TextView(ctx).apply { text = "URL (bisa diedit):" })
+            addView(urlEdit)
+            addView(android.widget.TextView(ctx).apply { text = "Header (satu per baris, format nama: nilai):" })
+            addView(headersEdit)
+            addView(android.widget.TextView(ctx).apply { text = "Body:" })
+            addView(bodyEdit)
+        }
+        fun parseHeaders(text: String): Map<String, String> {
+            val map = mutableMapOf<String, String>()
+            for (line in text.split("\n")) {
+                val i = line.indexOf(':')
+                if (i <= 0) continue
+                val k = line.substring(0, i).trim()
+                if (k.isEmpty()) continue
+                map[k] = line.substring(i + 1).trim()
+            }
+            return map
+        }
+        fun resolve(action: String, newUrl: String?, newHeaders: Map<String, String>?, newBody: String?) {
+            evalPageJsAsync(InterceptRuleStore.buildResolveScript(bpId, action, newUrl, newHeaders, newBody))
+        }
+        bpDialogOpen = true
+        androidx.appcompat.app.AlertDialog.Builder(ctx)
+            .setTitle("Breakpoint: ${ev.detail.optString("message", "Breakpoint")}")
+            .setView(layout)
+            .setPositiveButton("Lanjutkan") { _, _ -> resolve("continue", null, null, null) }
+            .setNeutralButton("Lanjutkan dengan edit") { _, _ ->
+                resolve("continue", urlEdit.text.toString(), parseHeaders(headersEdit.text.toString()), bodyEdit.text.toString())
+            }
+            .setNegativeButton("Batalkan request") { _, _ -> resolve("cancel", null, null, null) }
+            .setOnDismissListener {
+                bpDialogOpen = false
+                showNextBreakpoint()
+            }
+            .show()
+    }
+
+    fun evalPageJs(script: String): String {
+        if (!isAdded || Looper.getMainLooper().thread == Thread.currentThread()) return ""
+        var out: String? = null
+        val latch = CountDownLatch(1)
+        activity?.runOnUiThread {
+            _binding?.webView?.evaluateJavascript(script) { value ->
+                out = value
+                latch.countDown()
+            } ?: latch.countDown()
+        } ?: return ""
+        latch.await(10, TimeUnit.SECONDS)
+        val raw = out ?: return ""
+        // evaluateJavascript mengembalikan string ber-JSON-quote — buka kutipnya.
+        return try {
+            val v = org.json.JSONTokener(raw).nextValue()
+            if (v is String) v else raw
+        } catch (_: Exception) {
+            raw
+        }
+    }
 
     // --- Sistem tab + buka-ulang tab (paritas v1.1.20) ---
     private fun refreshTabsButton() {
@@ -203,20 +421,25 @@ class BrowserFragment : Fragment() {
             android.webkit.WebSettings.LOAD_DEFAULT
         }
         if (tab.isIncognito) webView.clearCache(true)
-        if (tab.state != null) {
+        if (tab.isStartPage) {
+            showStartPage(true)
+            binding.addressBar.setText("")
+        } else if (tab.state != null) {
+            showStartPage(false)
             webView.restoreState(tab.state!!)
         } else {
+            showStartPage(false)
             webView.loadUrl(tab.url)
         }
-        binding.addressBar.setText(tab.url)
         binding.addressBar.hint = if (tab.isIncognito) "Incognito — tanpa cache" else "Cari atau ketik URL"
         applySiteSettingsFor(tab.url)
         refreshTabsButton()
     }
 
-    private fun newTab(url: String = HOME_URL, incognito: Boolean = false, groupId: String? = null) {
+    /** Tab baru; tanpa URL = tab halaman awal (v0.7.0, port iOS showsStartPage). */
+    private fun newTab(url: String? = null, incognito: Boolean = false, groupId: String? = null) {
         saveActiveTabState()
-        val tab = BrowserTab(UUID.randomUUID().toString(), "Tab baru", url, null, incognito, groupId)
+        val tab = BrowserTab(UUID.randomUUID().toString(), "Tab baru", url ?: "", null, incognito, groupId, isStartPage = url == null)
         tabs.add(tab)
         activeTab = tab
         binding.webView.settings.cacheMode = if (incognito) {
@@ -224,8 +447,14 @@ class BrowserFragment : Fragment() {
         } else {
             android.webkit.WebSettings.LOAD_DEFAULT
         }
-        binding.webView.loadUrl(url)
-        binding.addressBar.setText(url)
+        if (url == null) {
+            showStartPage(true)
+            binding.addressBar.setText("")
+        } else {
+            showStartPage(false)
+            binding.webView.loadUrl(url)
+            binding.addressBar.setText(url)
+        }
         binding.addressBar.hint = if (incognito) "Incognito — tanpa cache" else "Cari atau ketik URL"
         refreshTabsButton()
     }
@@ -234,17 +463,18 @@ class BrowserFragment : Fragment() {
         // Tab halaman awal tidak dicatat (ala iOS: tab start page tidak
         // pernah masuk tumpukan tab yang ditutup). Tab incognito juga tidak
         // dicatat (v0.6.0).
-        if (!tab.isIncognito && tab.url != HOME_URL) closedTabs.record(tab.title, tab.url)
+        if (!tab.isIncognito && !tab.isStartPage && tab.url.isNotEmpty()) closedTabs.record(tab.title, tab.url)
         if (tab.isIncognito) binding.webView.clearCache(true)
         if (tabs.size == 1) {
             // Tab terakhir: reset jadi halaman awal yang segar (ala iOS),
             // bukan menutup aplikasi.
             tab.state = null
-            tab.url = HOME_URL
+            tab.url = ""
             tab.title = "Tab baru"
+            tab.isStartPage = true
             activeTab = tab
-            binding.webView.loadUrl(HOME_URL)
-            binding.addressBar.setText(HOME_URL)
+            showStartPage(true)
+            binding.addressBar.setText("")
             refreshTabsButton()
             return
         }
@@ -252,6 +482,15 @@ class BrowserFragment : Fragment() {
         val wasActive = tab == activeTab
         tabs.remove(tab)
         if (wasActive) switchTab(tabs[maxOf(0, idx - 1)]) else refreshTabsButton()
+    }
+
+    /** Tampilkan/sembunyikan panel halaman awal (v0.7.0). */
+    private fun showStartPage(show: Boolean) {
+        _binding?.let {
+            it.startPageScroll.visibility = if (show) View.VISIBLE else View.GONE
+            it.webView.visibility = if (show) View.GONE else View.VISIBLE
+            if (show) buildStartPage()
+        }
     }
 
     private fun reopenClosedTab() {
@@ -480,7 +719,9 @@ class BrowserFragment : Fragment() {
         }
     }
 
-    // --- Terjemah halaman (v0.6.0, port iOS) ---
+    // --- Terjemah halaman in-place (Batch F v0.7.0, port iOS v1.2.0) ---
+
+    private val translateExecutor = Executors.newSingleThreadExecutor()
 
     private fun translatePage() {
         val url = currentUrl
@@ -488,8 +729,77 @@ class BrowserFragment : Fragment() {
             binding.addressBar.hint = "Buka dulu halaman web untuk diterjemahkan."
             return
         }
-        val lang = MdmSettings(requireContext()).translateTargetLang
-        newTab(TranslateHelper.buildUrl(url, lang))
+        val ctx = requireContext()
+        val settings = MdmSettings(ctx)
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 32, 48, 32)
+        }
+        val info = TextView(ctx).apply {
+            text = "Terjemahkan halaman ini (in-place — teks asli tersimpan di halaman, tanpa reload)."
+        }
+        val spinner = Spinner(ctx)
+        val names = PageTranslate.languages.map { "${it.name} (${it.code})" }
+        spinner.adapter = ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, names)
+        val currentIdx = PageTranslate.languages
+            .indexOfFirst { it.code == settings.translateTargetLang }.coerceAtLeast(0)
+        spinner.setSelection(currentIdx)
+        val status = TextView(ctx)
+        box.addView(info)
+        box.addView(spinner)
+        box.addView(status)
+        val dialog = AlertDialog.Builder(ctx).setView(box)
+            .setTitle("Terjemahkan halaman")
+            .setPositiveButton("Terjemahkan") { _, _ -> }
+            .setNeutralButton("Tampilkan asli") { _, _ -> }
+            .setNegativeButton("Tutup", null)
+            .create()
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val lang = PageTranslate.languages[spinner.selectedItemPosition]
+            status.text = "Menerjemahkan…"
+            translateExecutor.execute {
+                val msg = translateActiveTab(lang.code)
+                activity?.runOnUiThread { status.text = msg }
+            }
+        }
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+            status.text = "Mengembalikan teks asli…"
+            translateExecutor.execute {
+                val msg = restoreActiveTab()
+                activity?.runOnUiThread { status.text = msg }
+            }
+        }
+    }
+
+    /** Terjemahkan tab aktif in-place; kembalikan pesan status untuk dialog. */
+    private fun translateActiveTab(target: String): String {
+        return try {
+            val json = evalPageJs("JSON.stringify(" + PageTranslate.COLLECT_SCRIPT + ")")
+            if (json.isEmpty() || json == "[]")
+                return "Tidak ada teks yang bisa diterjemahkan di halaman ini."
+            val translated = PageTranslate.translateCollected(json, target)
+            val applied = evalPageJs(PageTranslate.applyScript(translated)).toIntOrNull() ?: 0
+            if (applied <= 0) return "Halaman berubah saat menerjemahkan, coba lagi."
+            val lang = PageTranslate.languages.firstOrNull { it.code == target }
+            MdmSettings(requireContext()).translateTargetLang = target
+            "Diterjemahkan ke ${lang?.name ?: target} ($applied teks)."
+        } catch (e: PageTranslate.TranslateException) {
+            e.message ?: "Gagal menerjemahkan."
+        } catch (e: Exception) {
+            "Gagal: ${e.message}"
+        }
+    }
+
+    /** Kembalikan teks asli tab aktif (tanpa reload). */
+    private fun restoreActiveTab(): String {
+        return try {
+            val r = evalPageJs(PageTranslate.RESTORE_SCRIPT)
+            if (r.trim() == "true") "Teks asli ditampilkan kembali."
+            else "Halaman berubah saat menerjemahkan, coba lagi."
+        } catch (e: Exception) {
+            "Gagal: ${e.message}"
+        }
     }
 
     // --- Pengaturan per situs (v0.6.0, port iOS) ---
@@ -579,6 +889,46 @@ class BrowserFragment : Fragment() {
             isChecked = setting.javaScriptEnabled
         }
         box.addView(jsCheck)
+        // v0.7.0: zoom per situs (port iOS adjustZoom) — diterapkan langsung tanpa muat ulang.
+        val zoomRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 16, 0, 0)
+        }
+        val zoomLabel = TextView(ctx).apply { setPadding(16, 0, 16, 0) }
+        fun refreshZoomLabel() {
+            val scale = SiteZoom.zoomScaleFor(host, SiteZoom.mapFromJson(MdmSettings(requireContext()).siteZoomJson))
+            zoomLabel.text = "${(scale * 100).toInt()}%"
+        }
+        fun setZoom(scale: Double) {
+            val s = MdmSettings(requireContext())
+            val map = SiteZoom.mapFromJson(s.siteZoomJson)
+            val clean = SiteZoom.cleanHost(host)
+            if (scale == 1.0) map.remove(clean) else map[clean] = scale
+            s.siteZoomJson = SiteZoom.mapToJson(map)
+            refreshZoomLabel()
+            applyZoomFor(url)
+        }
+        zoomRow.addView(Button(ctx).apply {
+            text = "−"
+            setOnClickListener {
+                val cur = SiteZoom.zoomScaleFor(host, SiteZoom.mapFromJson(MdmSettings(requireContext()).siteZoomJson))
+                setZoom(SiteZoom.adjust(cur, -SiteZoom.STEP))
+            }
+        })
+        zoomRow.addView(zoomLabel)
+        zoomRow.addView(Button(ctx).apply {
+            text = "+"
+            setOnClickListener {
+                val cur = SiteZoom.zoomScaleFor(host, SiteZoom.mapFromJson(MdmSettings(requireContext()).siteZoomJson))
+                setZoom(SiteZoom.adjust(cur, SiteZoom.STEP))
+            }
+        })
+        zoomRow.addView(Button(ctx).apply {
+            text = "Reset 100%"
+            setOnClickListener { setZoom(1.0) }
+        })
+        refreshZoomLabel()
+        box.addView(zoomRow)
         AlertDialog.Builder(ctx)
             .setTitle("Pengaturan situs — $host")
             .setView(box)
@@ -636,6 +986,8 @@ class BrowserFragment : Fragment() {
         var u = url.trim()
         if (u.isEmpty()) return
         if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://$u"
+        activeTab?.let { it.isStartPage = false; it.url = u }
+        showStartPage(false)
         _binding?.webView?.loadUrl(u)
     }
 
@@ -664,10 +1016,592 @@ class BrowserFragment : Fragment() {
     }
 
     private fun navigate() {
-        var url = binding.addressBar.text.toString().trim()
-        if (url.isEmpty()) return
-        if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://$url"
+        val text = binding.addressBar.text.toString().trim()
+        if (text.isEmpty()) return
+        val settings = MdmSettings(requireContext())
+        val url = SearchEngine.resolveAddressInput(text, settings.searchEngine) ?: return
+        activeTab?.let { it.isStartPage = false }
+        showStartPage(false)
         binding.webView.loadUrl(url)
+    }
+
+    // --- Halaman awal / favorit / daftar bacaan / cetak / zoom (v0.7.0, port iOS) ---
+
+    /** Terapkan zoom per situs + perbaikan viewport pinch-zoom (port iOS applyZoom). */
+    private fun applyZoomFor(url: String) {
+        val host = SiteSettingsStore.hostOf(url) ?: return
+        val settings = MdmSettings(requireContext())
+        val map = SiteZoom.mapFromJson(settings.siteZoomJson)
+        val scale = SiteZoom.zoomScaleFor(host, map)
+        binding.webView.evaluateJavascript(SiteZoom.applyZoomScript(scale), null)
+        try {
+            binding.webView.evaluateJavascript(SiteZoom.pinchZoomScript(requireContext()), null)
+        } catch (_: Exception) {
+            // pinch-zoom.js tidak ikut ter-copy: zoom tetap jalan.
+        }
+    }
+
+    private fun loadBookmarks(): MutableList<Bookmark> {
+        return try {
+            val arr = org.json.JSONArray(MdmSettings(requireContext()).bookmarksJson)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                Bookmark(o.optString("id"), o.optString("title", ""), o.optString("url", ""))
+            }.toMutableList()
+        } catch (_: Exception) {
+            mutableListOf()
+        }
+    }
+
+    private fun saveBookmarks(marks: List<Bookmark>) {
+        val arr = org.json.JSONArray()
+        for (m in marks) {
+            arr.put(org.json.JSONObject().apply {
+                put("id", m.id); put("title", m.title); put("url", m.url)
+            })
+        }
+        MdmSettings(requireContext()).bookmarksJson = arr.toString()
+    }
+
+    private fun addBookmark() {
+        val tab = activeTab
+        val url = tab?.url
+        if (url.isNullOrBlank() || tab.isStartPage) {
+            binding.addressBar.hint = "Buka dulu halaman web untuk disimpan ke favorit."
+            return
+        }
+        val marks = loadBookmarks()
+        if (marks.any { it.url == url }) {
+            binding.addressBar.hint = "Sudah ada di favorit."
+            return
+        }
+        marks.add(Bookmark(UUID.randomUUID().toString(), tab.title, url))
+        saveBookmarks(marks)
+        binding.addressBar.hint = "Ditambahkan ke favorit."
+    }
+
+    private fun showAddBookmarkDialog() {
+        val ctx = requireContext()
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 24)
+        }
+        val titleInput = android.widget.EditText(ctx).apply { hint = "Judul" }
+        val urlInput = android.widget.EditText(ctx).apply {
+            hint = "URL"
+            setText(if (activeTab?.isStartPage == true) "" else (activeTab?.url ?: ""))
+        }
+        box.addView(titleInput)
+        box.addView(urlInput)
+        AlertDialog.Builder(ctx)
+            .setTitle("Tambah favorit")
+            .setView(box)
+            .setPositiveButton("Simpan") { _, _ ->
+                var url = urlInput.text.toString().trim()
+                if (url.isEmpty()) return@setPositiveButton
+                if (!url.startsWith("http", ignoreCase = true)) url = "https://$url"
+                val marks = loadBookmarks()
+                if (marks.any { it.url == url }) return@setPositiveButton
+                marks.add(Bookmark(UUID.randomUUID().toString(), titleInput.text.toString().trim().ifEmpty { url }, url))
+                saveBookmarks(marks)
+                if (activeTab?.isStartPage == true) buildStartPage()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun printPage() {
+        val tab = activeTab
+        val url = tab?.url
+        if (url.isNullOrBlank() || tab.isStartPage) {
+            binding.addressBar.hint = "Buka dulu halaman web untuk mencetak."
+            return
+        }
+        val jobName = (tab.title.ifBlank { "Halaman" }) + " — MDM"
+        val printManager = requireContext().getSystemService(android.content.Context.PRINT_SERVICE)
+            as android.print.PrintManager
+        val adapter = binding.webView.createPrintDocumentAdapter(jobName)
+        printManager.print(jobName, adapter, android.print.PrintAttributes.Builder().build())
+    }
+
+    /** Muat favicon via layanan Google s2 (port iOS FaviconView); gagal = globe. */
+    private fun faviconView(host: String?, sizeDp: Int): View {
+        val ctx = requireContext()
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val globe = TextView(ctx).apply { text = "🌐"; textSize = 18f }
+        row.addView(globe)
+        if (host.isNullOrBlank()) return row
+        val img = android.widget.ImageView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                (sizeDp * resources.displayMetrics.density).toInt(),
+                (sizeDp * resources.displayMetrics.density).toInt()
+            )
+        }
+        row.addView(img)
+        Thread {
+            try {
+                val conn = java.net.URL(StartPageData.faviconUrl(host)).openConnection()
+                    as java.net.HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                val bmp = android.graphics.BitmapFactory.decodeStream(conn.inputStream)
+                conn.disconnect()
+                if (bmp != null && isAdded) {
+                    requireActivity().runOnUiThread { img.setImageBitmap(bmp) }
+                }
+            } catch (_: Exception) {
+                // favicon gagal: globe tetap tampil.
+            }
+        }.start()
+        return row
+    }
+
+    private fun sectionTitle(text: String): TextView {
+        return TextView(requireContext()).apply {
+            this.text = text
+            textSize = 17f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setPadding(0, 24, 0, 8)
+        }
+    }
+
+    /** Bangun ulang isi halaman awal dari bookmark + riwayat + daftar bacaan. */
+    private fun buildStartPage() {
+        val ctx = requireContext()
+        val content = binding.startPageContent
+        content.removeAllViews()
+        val settings = MdmSettings(ctx)
+        val history = BrowserHistoryStore.load(ctx)
+        val reading = ReadingListStore.load(ctx)
+
+        val searchRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, 16)
+        }
+        val searchInput = android.widget.EditText(ctx).apply {
+            hint = "Cari dengan ${settings.searchEngine}…"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnEditorActionListener { _, _, _ ->
+                startPageSearch(text.toString())
+                true
+            }
+        }
+        searchRow.addView(searchInput)
+        val engineSpinner = android.widget.Spinner(ctx).apply {
+            adapter = android.widget.ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, SearchEngine.ALL)
+            setSelection(maxOf(0, SearchEngine.ALL.indexOf(settings.searchEngine)))
+            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, pos: Int, id: Long) {
+                    val s = MdmSettings(ctx)
+                    s.searchEngine = SearchEngine.ALL[pos]
+                    searchInput.hint = "Cari dengan ${s.searchEngine}…"
+                }
+                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+            }
+        }
+        searchRow.addView(engineSpinner)
+        val voiceBtn = Button(ctx).apply {
+            text = "🎙"
+            setOnClickListener { onVoiceSearchButton(searchInput) }
+        }
+        searchRow.addView(voiceBtn)
+        content.addView(searchRow)
+
+        val sections = try {
+            val arr = org.json.JSONArray(settings.startPageSectionsJson)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                StartPageSectionConfig(o.optString("id"), o.optBoolean("visible", true))
+            }
+        } catch (_: Exception) {
+            StartPageSections.ORDER.map { StartPageSectionConfig(it, true) }
+        }
+        for (section in sections) {
+            if (!section.visible) continue
+            when (section.id) {
+                "favorites" -> buildFavoritesSection(content, settings)
+                "privacy" -> buildPrivacySection(content, settings, history)
+                "reading" -> buildReadingSection(content, reading)
+                "recent" -> buildHistorySection(content, "Terakhir Dikunjungi", StartPageData.recentItems(history)) { StartPageData.relativeDayString(it.date) }
+                "frequent" -> {
+                    val freq = StartPageData.frequentItems(history)
+                    buildHistorySection(content, "Sering Dikunjungi", freq.map { it.first }) { e ->
+                        "${freq.firstOrNull { it.first.id == e.id }?.second ?: 0} kunjungan"
+                    }
+                }
+                "recommended" -> buildRecommendedSection(content)
+            }
+        }
+        content.addView(TextView(ctx).apply {
+            text = "Seksi halaman awal diatur di tab Tools → Pengaturan."
+            setTextColor(0xFF888888.toInt())
+            setPadding(0, 24, 0, 0)
+        })
+    }
+
+    private fun startPageSearch(query: String) {
+        val url = SearchEngine.resolveAddressInput(query, MdmSettings(requireContext()).searchEngine) ?: return
+        activeTab?.let { it.isStartPage = false }
+        showStartPage(false)
+        binding.webView.loadUrl(url)
+    }
+
+    private fun buildFavoritesSection(content: LinearLayout, settings: MdmSettings) {
+        val ctx = requireContext()
+        val header = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        header.addView(sectionTitle("Situs Favorit"))
+        header.addView(Button(ctx).apply {
+            text = if (editingFavorites) "Selesai" else "Edit"
+            setOnClickListener {
+                editingFavorites = !editingFavorites
+                buildStartPage()
+            }
+        })
+        content.addView(header)
+        val marks = loadBookmarks()
+        val visible = if (showAllFavorites) marks else marks.take(8)
+        val grid = android.widget.GridLayout(ctx).apply {
+            columnCount = 4
+            rowCount = (visible.size + 2) / 4
+        }
+        for (mark in visible) {
+            val host = StartPageData.hostOf(mark.url) ?: ""
+            val tile = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                isClickable = true
+                setBackgroundResource(android.R.drawable.list_selector_background)
+                setPadding(12, 12, 12, 12)
+                addView(faviconView(host, 54))
+                addView(TextView(ctx).apply {
+                    text = mark.title
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                setOnClickListener { if (!editingFavorites) startPageSearch(mark.url) }
+                if (editingFavorites) {
+                    setOnLongClickListener {
+                        val m = loadBookmarks().toMutableList()
+                        m.removeAll { it.id == mark.id }
+                        saveBookmarks(m)
+                        buildStartPage()
+                        true
+                    }
+                }
+            }
+            grid.addView(tile)
+        }
+        val addTile = Button(ctx).apply {
+            text = "＋ Tambah"
+            setOnClickListener { showAddBookmarkDialog() }
+        }
+        grid.addView(addTile)
+        content.addView(grid)
+        if (marks.size > 8) {
+            content.addView(Button(ctx).apply {
+                text = if (showAllFavorites) "Lebih Sedikit" else "Lihat Semua (${marks.size})"
+                setOnClickListener {
+                    showAllFavorites = !showAllFavorites
+                    buildStartPage()
+                }
+            })
+        }
+        if (editingFavorites) {
+            content.addView(TextView(ctx).apply {
+                text = "Tekan lama favorit untuk menghapusnya."
+                setTextColor(0xFF888888.toInt())
+            })
+        }
+    }
+
+    private fun buildPrivacySection(content: LinearLayout, settings: MdmSettings, history: List<BrowserHistoryEntry>) {
+        val hosts = StartPageData.distinctHostsLast7Days(history)
+        // AdBlock: status dari userscript bawaan adblock.js (cosmetic hiding).
+        val on = UserscriptManager(requireContext()).let {
+            it.load()
+            it.enabledBuiltinFiles().contains("adblock.js")
+        }
+        val text = if (on) {
+            "🛡 AdBlock aktif — iklan disembunyikan di halaman (permintaan iklan tetap dimuat di latar). Dalam tujuh hari terakhir kamu mengunjungi $hosts situs web."
+        } else {
+            "🛡 Dalam tujuh hari terakhir kamu mengunjungi $hosts situs web. AdBlock nonaktif — nyalakan untuk menyembunyikan iklan."
+        }
+        content.addView(TextView(requireContext()).apply {
+            this.text = text
+            setPadding(0, 16, 0, 8)
+        })
+    }
+
+    private fun buildReadingSection(content: LinearLayout, reading: List<ReadingListItem>) {
+        val ctx = requireContext()
+        val header = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        header.addView(sectionTitle("Daftar Bacaan"))
+        header.addView(Button(ctx).apply {
+            text = "Lihat semua"
+            setOnClickListener { showReadingListDialog() }
+        })
+        content.addView(header)
+        if (reading.isEmpty()) {
+            content.addView(TextView(ctx).apply {
+                text = "Belum ada — simpan halaman lewat tombol 📚 di address bar."
+                setTextColor(0xFF888888.toInt())
+            })
+            return
+        }
+        for (item in reading.take(4)) content.addView(readingRow(item))
+    }
+
+    private fun readingRow(item: ReadingListItem): View {
+        val ctx = requireContext()
+        val host = StartPageData.hostOf(item.url) ?: item.url
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isClickable = true
+            setBackgroundResource(android.R.drawable.list_selector_background)
+            setPadding(16, 12, 16, 12)
+            addView(faviconView(host, 28))
+            val texts = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setPadding(16, 0, 0, 0)
+                addView(TextView(ctx).apply {
+                    text = item.title.ifEmpty { item.url }
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                addView(TextView(ctx).apply {
+                    text = host
+                    textSize = 13f
+                    setTextColor(0xFF888888.toInt())
+                })
+            }
+            addView(texts)
+            setOnClickListener {
+                ReadingListStore.markRead(ctx, item.id, true)
+                startPageSearch(item.url)
+            }
+        }
+        return row
+    }
+
+    private fun buildHistorySection(
+        content: LinearLayout, title: String,
+        items: List<BrowserHistoryEntry>, footnote: (BrowserHistoryEntry) -> String
+    ) {
+        val ctx = requireContext()
+        content.addView(sectionTitle(title))
+        if (items.isEmpty()) {
+            content.addView(TextView(ctx).apply {
+                text = "Belum ada riwayat."
+                setTextColor(0xFF888888.toInt())
+            })
+            return
+        }
+        for (entry in items) {
+            val host = StartPageData.hostOf(entry.url) ?: entry.url
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                isClickable = true
+                setBackgroundResource(android.R.drawable.list_selector_background)
+                setPadding(16, 12, 16, 12)
+                addView(faviconView(host, 44))
+                val texts = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    setPadding(16, 0, 0, 0)
+                    addView(TextView(ctx).apply {
+                        text = entry.title.ifEmpty { host }
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                    addView(TextView(ctx).apply {
+                        text = host
+                        textSize = 13f
+                        setTextColor(0xFF888888.toInt())
+                    })
+                    addView(TextView(ctx).apply {
+                        text = footnote(entry)
+                        textSize = 13f
+                        setTextColor(0xFF888888.toInt())
+                    })
+                }
+                addView(texts)
+                setOnClickListener { startPageSearch(entry.url) }
+            }
+            content.addView(row)
+        }
+    }
+
+    private fun buildRecommendedSection(content: LinearLayout) {
+        val ctx = requireContext()
+        content.addView(sectionTitle("Rekomendasi"))
+        for ((title, host, url) in StartPageData.RECOMMENDED_SITES) {
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                isClickable = true
+                setBackgroundResource(android.R.drawable.list_selector_background)
+                setPadding(16, 12, 16, 12)
+                addView(faviconView(host, 28))
+                val texts = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    setPadding(16, 0, 0, 0)
+                    addView(TextView(ctx).apply { text = title })
+                    addView(TextView(ctx).apply {
+                        text = host
+                        textSize = 13f
+                        setTextColor(0xFF888888.toInt())
+                    })
+                }
+                addView(texts)
+                setOnClickListener { startPageSearch(url) }
+            }
+            content.addView(row)
+        }
+    }
+
+    // --- Daftar bacaan (dialog penuh, port iOS ReadingListView) ---
+    private fun showReadingListDialog() {
+        val ctx = requireContext()
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 24)
+        }
+        var dialog: AlertDialog? = null
+        fun refresh() {
+            box.removeAllViews()
+            val addBtn = Button(ctx).apply {
+                text = "＋ Simpan halaman ini"
+                setOnClickListener {
+                    val url = activeTab?.url
+                    if (url.isNullOrBlank() || activeTab?.isStartPage == true) {
+                        binding.addressBar.hint = "Buka dulu halaman web untuk disimpan ke daftar bacaan."
+                        return@setOnClickListener
+                    }
+                    if (ReadingListStore.add(ctx, activeTab!!.title, url)) refresh()
+                    else binding.addressBar.hint = "Sudah ada di daftar bacaan."
+                }
+            }
+            box.addView(addBtn)
+            val items = ReadingListStore.load(ctx).sortedByDescending { it.date }
+            if (items.isEmpty()) {
+                box.addView(TextView(ctx).apply {
+                    text = "Daftar bacaan kosong."
+                    setPadding(0, 16, 0, 0)
+                })
+            }
+            for (item in items) {
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, 8, 0, 8)
+                }
+                val openBtn = Button(ctx).apply {
+                    text = (item.title.ifEmpty { item.url }) + if (item.read) " ✓" else ""
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener {
+                        ReadingListStore.markRead(ctx, item.id, true)
+                        dialog?.dismiss()
+                        startPageSearch(item.url)
+                    }
+                }
+                row.addView(openBtn)
+                row.addView(Button(ctx).apply {
+                    text = if (item.read) "Belum dibaca" else "Sudah dibaca"
+                    setOnClickListener {
+                        ReadingListStore.markRead(ctx, item.id, !item.read)
+                        refresh()
+                    }
+                })
+                row.addView(Button(ctx).apply {
+                    text = "🗑"
+                    setOnClickListener {
+                        ReadingListStore.remove(ctx, item.id)
+                        refresh()
+                    }
+                })
+                box.addView(row)
+            }
+            box.addView(Button(ctx).apply {
+                text = "Hapus yang sudah dibaca"
+                setOnClickListener {
+                    ReadingListStore.clearRead(ctx)
+                    refresh()
+                }
+            })
+        }
+        refresh()
+        dialog = AlertDialog.Builder(ctx)
+            .setTitle("Daftar Bacaan")
+            .setView(box)
+            .setPositiveButton("Tutup") { _, _ ->
+                if (activeTab?.isStartPage == true) buildStartPage()
+            }
+            .create()
+        dialog.show()
+    }
+
+    // --- Cari suara di halaman awal (v0.7.0, SpeechRecognizer sistem) ---
+    private fun onVoiceSearchButton(searchInput: android.widget.EditText) {
+        if (voiceListening) {
+            speechRecognizer?.stopListening()
+            voiceListening = false
+            return
+        }
+        pendingVoiceSearch = searchInput
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(requireContext())) {
+            android.widget.Toast.makeText(requireContext(), "Pengenalan suara tidak tersedia di perangkat ini.", android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (androidx.core.content.ContextCompat.checkSelfPermission(
+                requireContext(), android.Manifest.permission.RECORD_AUDIO
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestMicPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        startVoiceSearch(searchInput)
+    }
+
+    private fun startVoiceSearch(searchInput: android.widget.EditText) {
+        val ctx = requireContext()
+        speechRecognizer?.destroy()
+        speechRecognizer = android.speech.SpeechRecognizer.createSpeechRecognizer(ctx)
+        speechRecognizer?.setRecognitionListener(object : android.speech.RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {
+                voiceListening = true
+                android.widget.Toast.makeText(ctx, "Mendengarkan… ketuk 🎙 lagi untuk berhenti.", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            override fun onResults(results: Bundle?) {
+                val heard = results?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                voiceListening = false
+                if (!heard.isNullOrBlank()) {
+                    searchInput.setText(heard)
+                    startPageSearch(heard)
+                }
+            }
+            override fun onError(error: Int) {
+                voiceListening = false
+                if (error != android.speech.SpeechRecognizer.ERROR_NO_MATCH) {
+                    android.widget.Toast.makeText(ctx, "Cari suara gagal (kode $error).", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() { voiceListening = false }
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        val intent = android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "id-ID")
+            putExtra(android.speech.RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        speechRecognizer?.startListening(intent)
     }
 
     /** Unduh media terakhir yang terdeteksi bridge (slice 2). */

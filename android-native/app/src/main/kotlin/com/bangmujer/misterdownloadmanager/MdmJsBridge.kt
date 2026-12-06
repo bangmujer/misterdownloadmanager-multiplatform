@@ -34,19 +34,23 @@ object MdmJsBridge {
         "terabox-share-button.js",
         "terabox-stream.js",
         "generic-stream.js",
+        "intercept.js",
         "forensic-recorder.js",
-        "collect-offline-page.js"
+        "collect-offline-page.js",
+        "devtools-bridge.js"
     )
 
     fun attach(
         webView: WebView,
         onLog: (String) -> Unit,
         onMedia: (String) -> Unit,
-        onShare: (String) -> Unit
+        onShare: (String) -> Unit,
+        onDevTools: (String) -> Unit = {}
     ) {
         webView.addJavascriptInterface(MdmChannel(onLog), "MdmLog")
         webView.addJavascriptInterface(MdmChannel(onMedia), "MdmMedia")
         webView.addJavascriptInterface(MdmChannel(onShare), "MdmShare")
+        webView.addJavascriptInterface(MdmChannel(onDevTools), "MdmDevTools")
     }
 
     /** Satu skrip injeksi untuk tiap halaman selesai dimuat.

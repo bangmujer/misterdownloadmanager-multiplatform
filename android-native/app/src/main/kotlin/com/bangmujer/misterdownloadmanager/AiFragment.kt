@@ -299,54 +299,144 @@ class AiFragment : Fragment() {
         }
     }
 
-    /** Alat mode agen (v0.6.0): hanya baca + antre/jeda/lanjut unduhan. */
-    private fun buildAiTools(): List<AiTool> {
-        val activity = requireActivity() as MainActivity
-        val manager = activity.downloadManager
-        return listOf(
-            AiTool("page_info", "Info halaman browser saat ini (URL + judul).") {
-                "Halaman saat ini: ${activity.currentBrowserUrl()}"
-            },
-            AiTool("list_downloads", "Daftar unduhan (judul + status). Argumen: filter (opsional: active/queued/completed/failed).") { args ->
-                val filter = args["filter"] ?: ""
-                val jobs = manager.jobs.filter {
-                    when (filter) {
-                        "active" -> it.status == DownloadStatus.DOWNLOADING
-                        "queued" -> it.status == DownloadStatus.QUEUED
-                        "completed" -> it.status == DownloadStatus.COMPLETED
-                        "failed" -> it.status == DownloadStatus.FAILED
-                        else -> true
-                    }
-                }
-                if (jobs.isEmpty()) "Tidak ada unduhan."
-                else jobs.joinToString("\n") { "${it.title} — ${it.status} (${(it.progress * 100).toInt()}%)" }
-            },
-            AiTool("pause_download", "Jeda unduhan yang judulnya mengandung teks argumen 'title'.") { args ->
-                val q = args["title"] ?: ""
-                val job = manager.jobs.firstOrNull { it.title.contains(q, ignoreCase = true) }
-                if (job == null) "Tidak ada unduhan dengan judul mengandung '$q'."
-                else { manager.pause(job); "Dijeda: ${job.title}" }
-            },
-            AiTool("resume_download", "Lanjutkan unduhan yang judulnya mengandung teks argumen 'title'.") { args ->
-                val q = args["title"] ?: ""
-                val job = manager.jobs.firstOrNull { it.title.contains(q, ignoreCase = true) }
-                if (job == null) "Tidak ada unduhan dengan judul mengandung '$q'."
-                else { manager.resume(job); "Dilanjutkan: ${job.title}" }
-            },
-            AiTool("enqueue_link", "Antre unduhan dari link (argumen 'url'): resolve lalu antre kandidat pertama.") { args ->
-                val url = args["url"] ?: ""
-                if (url.isBlank()) "Argumen 'url' kosong."
-                else try {
-                    val result = LinkResolver.resolveLink(url, MdmSettings(requireContext()).teraboxNdus, MdmSettings(requireContext()).cobaltInstance)
-                    val c = result.candidates.firstOrNull()
-                        ?: return@AiTool "Tidak ada media yang bisa diunduh dari link itu."
-                    val job = manager.enqueue(c.title, c.url, c.ext, c.size, result.platform.label, c.quality)
-                    "Diantre: ${job.title} (${result.platform.label})"
-                } catch (e: Exception) {
-                    "Gagal resolve link: ${e.message}"
-                }
+    /** Alat mode agen (v0.7.0 Batch B): 26 alat, port iOS AgentTool.all. */
+    private fun buildAiTools(): List<AiTool> = AiToolsFactory.build(AndroidAiToolContext())
+
+    /**
+     * Konteks 26 alat agen untuk Android (v0.7.0 Batch B): tab + WebView
+     * dari BrowserFragment, unduhan dari DownloadManager, cookie dari
+     * CookieManager WebView (hanya nama — nilai tidak pernah dibaca).
+     * API Tester belum ada (Batch C) — alat API melaporkan belum tersedia.
+     */
+    private inner class AndroidAiToolContext : IAiToolContext {
+        private val activity get() = requireActivity() as MainActivity
+        private val manager get() = activity.downloadManager
+        private val settings get() = MdmSettings(requireContext())
+        private fun browser() = activity.browserFragment()
+
+        override val documentsDir get() = requireContext().filesDir
+        override val downloadsDir get() = manager.downloadDir
+        override val version: String
+            get() = try {
+                requireContext().packageManager
+                    .getPackageInfo(requireContext().packageName, 0).versionName ?: "0.7.0"
+            } catch (_: Exception) {
+                "0.7.0"
             }
-        )
+
+        override val downloads: List<AiDownloadInfo>
+            get() = manager.jobs.map {
+                AiDownloadInfo(it.id, it.title, it.status.name, it.progress, it.received, it.size, it.url)
+            }
+
+        override val tabs: List<AiTabInfo>
+            get() = browser()?.tabInfos() ?: emptyList()
+
+        override val bookmarks: List<AiBookmarkInfo>
+            get() = try {
+                val arr = org.json.JSONArray(settings.bookmarksJson)
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    AiBookmarkInfo(o.optString("Title", ""), o.optString("Url", ""))
+                }.filter { it.url.isNotEmpty() }
+            } catch (_: Exception) {
+                emptyList()
+            }
+
+        override val browserHistory: List<AiHistoryInfo>
+            get() = try {
+                BrowserHistoryStore.load(requireContext()).map { AiHistoryInfo(it.title, it.url) }
+            } catch (_: Exception) {
+                emptyList()
+            }
+
+        override val apiTester: IApiTester?
+            get() = ApiTesterToolAdapter(ApiTesterStore(requireContext().filesDir))
+
+        override fun manageDownload(job: AiDownloadInfo, action: String): String {
+            val target = manager.jobs.firstOrNull { it.id == job.id }
+                ?: return "Download tidak ditemukan: ${job.title}."
+            return when (action) {
+                "start", "retry" -> { manager.resume(target); "${job.title}: Queued." }
+                "pause" -> { manager.pause(target); "Dijeda: ${job.title}" }
+                "remove" -> { manager.removeFromList(target); "Download ${job.title} dihapus dari daftar (file-nya tetap ada)." }
+                else -> "Aksi tidak dikenal: $action."
+            }
+        }
+
+        override fun addDownload(url: String, fileName: String?): String {
+            return try {
+                val result = LinkResolver.resolveLink(url, settings.teraboxNdus, settings.cobaltInstance)
+                val c = result.candidates.firstOrNull()
+                    ?: return "Tidak ada media yang bisa diunduh dari link itu."
+                val job = manager.enqueue(fileName ?: c.title, c.url, c.ext, c.size, result.platform.label, c.quality)
+                "Diantre: ${job.title} (${result.platform.label})"
+            } catch (e: Exception) {
+                "Gagal resolve link: ${e.message}"
+            }
+        }
+
+        override fun openUrl(url: String): String {
+            val res = browser()?.openUrlInNewTab(url) ?: "Tab browser tidak tersedia."
+            if (res.startsWith("Dibuka")) activity.runOnUiThread { activity.navigateToBrowser() }
+            return res
+        }
+
+        override fun closeTab(tabId: String): String =
+            browser()?.closeTabById(tabId) ?: "Tab browser tidak tersedia."
+
+        override fun switchTab(tabId: String): String {
+            val res = browser()?.switchToTab(tabId) ?: "Tab browser tidak tersedia."
+            if (res.startsWith("Pindah")) activity.runOnUiThread { activity.navigateToBrowser() }
+            return res
+        }
+
+        override fun appInfo(): String {
+            val jobs = manager.jobs
+            val counts = DownloadStatus.values().associateWith { s -> jobs.count { it.status == s } }
+            val files = downloadsDir.listFiles()?.count { it.isFile } ?: 0
+            return "MDM v$version. Download: ${jobs.size} total " +
+                "(aktif ${counts[DownloadStatus.DOWNLOADING] ?: 0}, antre ${counts[DownloadStatus.QUEUED] ?: 0}, " +
+                "selesai ${counts[DownloadStatus.COMPLETED] ?: 0}, gagal ${counts[DownloadStatus.FAILED] ?: 0}). " +
+                "File di folder unduhan: $files. Tab browser terbuka: ${tabs.size}."
+        }
+
+        override fun evalPage(script: String): String =
+            browser()?.evalPageJs(script) ?: ""
+
+        override fun consoleLogs(): String {
+            val scope = browser()?.activeTabId() ?: ""
+            val entries = DevToolsLog.recent(scope)
+            if (entries.isEmpty()) return "Belum ada log console di tab ini (log direkam sejak halaman dimuat)."
+            return entries.joinToString("\n") { "[${it.level}] ${it.text}" }
+        }
+
+        override fun networkRequests(limit: Int): String {
+            val events = ForensicStore.netEvents.takeLast(limit)
+            if (events.isEmpty()) return "Belum ada request jaringan yang terekam di tab ini."
+            return events.joinToString("\n") { e ->
+                val err = e.detail.optString("error", "")
+                e.summary + " " + e.url + if (err.isNotEmpty()) " • error: $err" else ""
+            }
+        }
+
+        override fun getCookies(): String {
+            val url = browser()?.currentUrl ?: ""
+            if (url.isEmpty()) return "Tab aktif belum memuat halaman."
+            val raw = try {
+                android.webkit.CookieManager.getInstance().getCookie(url)
+            } catch (_: Exception) {
+                null
+            } ?: return "Tidak ada cookie di tab aktif."
+            val names = raw.split(';').mapNotNull { part ->
+                val name = part.substringBefore('=').trim()
+                if (name.isNotEmpty()) name else null
+            }.distinct()
+            if (names.isEmpty()) return "Tidak ada cookie di tab aktif."
+            val host = try { java.net.URI(url).host ?: url } catch (_: Exception) { url }
+            return names.joinToString("\n") { "$it — $host/ (masa berlaku tidak tersedia di WebView)" } +
+                "\n(Nilai cookie tidak pernah dikirim ke model.)"
+        }
     }
 
     /** Konfirmasi per panggilan alat (v0.6.0): dialog di UI thread, thread pekerja menunggu jawaban. */

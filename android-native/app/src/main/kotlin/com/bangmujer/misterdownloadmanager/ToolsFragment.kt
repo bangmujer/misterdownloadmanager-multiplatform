@@ -49,6 +49,9 @@ class ToolsFragment : Fragment() {
     private var toolCategory: String? = null
     private var toolQuery = ""
     private val debridInputs = mutableMapOf<DebridService, EditText>()
+    // v0.7.0: mesin pencari + seksi halaman awal (port iOS).
+    private var engineSpinner: android.widget.Spinner? = null
+    private val sectionChecks = mutableMapOf<String, android.widget.CheckBox>()
 
     override fun onCreateView(
         inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?
@@ -132,9 +135,70 @@ class ToolsFragment : Fragment() {
             for ((service, input) in debridInputs) {
                 settings.setDebridKey(service, input.text.toString().trim().ifEmpty { null })
             }
+            // v0.7.0: simpan mesin pencari + seksi halaman awal.
+            engineSpinner?.let { settings.searchEngine = SearchEngine.ALL.getOrElse(it.selectedItemPosition) { "Google" } }
+            if (sectionChecks.isNotEmpty()) {
+                val arr = org.json.JSONArray()
+                for (id in StartPageSections.ORDER) {
+                    val visible = sectionChecks[id]?.isChecked ?: true
+                    arr.put(org.json.JSONObject().apply {
+                        put("id", id); put("visible", visible)
+                    })
+                }
+                settings.startPageSectionsJson = arr.toString()
+            }
             refreshToolsCards()
             Toast.makeText(requireContext(), "Pengaturan disimpan.", Toast.LENGTH_SHORT).show()
         }
+
+        // --- Halaman awal (v0.7.0): mesin pencari + seksi ---
+        val startPageTitle = TextView(requireContext()).apply {
+            text = "Halaman awal"
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            setPadding(0, 24, 0, 0)
+        }
+        binding.debridKeysContainer.addView(startPageTitle)
+        val engineLabel = TextView(requireContext()).apply { text = "Mesin pencari" }
+        binding.debridKeysContainer.addView(engineLabel)
+        engineSpinner = android.widget.Spinner(requireContext()).apply {
+            adapter = android.widget.ArrayAdapter(
+                requireContext(), android.R.layout.simple_spinner_dropdown_item, SearchEngine.ALL
+            )
+            setSelection(maxOf(0, SearchEngine.ALL.indexOf(settings.searchEngine)))
+        }
+        binding.debridKeysContainer.addView(engineSpinner)
+        val sectionsLabel = TextView(requireContext()).apply {
+            text = "Seksi halaman awal"
+            setPadding(0, 16, 0, 0)
+        }
+        binding.debridKeysContainer.addView(sectionsLabel)
+        val savedSections = try {
+            val arr = org.json.JSONArray(settings.startPageSectionsJson)
+            (0 until arr.length()).associate { i ->
+                val o = arr.getJSONObject(i)
+                o.optString("id") to o.optBoolean("visible", true)
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        for (id in StartPageSections.ORDER) {
+            val check = android.widget.CheckBox(requireContext()).apply {
+                text = StartPageSections.TITLES[id] ?: id
+                isChecked = savedSections[id] ?: true
+            }
+            sectionChecks[id] = check
+            binding.debridKeysContainer.addView(check)
+        }
+        val clearBrowserHistoryButton = android.widget.Button(requireContext()).apply {
+            text = "Hapus riwayat browser (${BrowserHistoryStore.load(requireContext()).size})"
+            setOnClickListener {
+                BrowserHistoryStore.clear(requireContext())
+                text = "Hapus riwayat browser (0)"
+                isEnabled = false
+                Toast.makeText(requireContext(), "Riwayat browser dihapus.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        binding.debridKeysContainer.addView(clearBrowserHistoryButton)
 
         for ((name, note) in platformNotes) {
             val title = TextView(requireContext())
@@ -185,14 +249,32 @@ class ToolsFragment : Fragment() {
             ToolCard("🔲", "Pindai QR", "Kamera + pilih gambar, atau ketik teks jadi QR.", "Developer", null) {
                 activity.openTool(QrScannerFragment(), "qr")
             },
+            ToolCard("🧪", "API Tester", "Kirim request HTTP, simpan + lihat respons.", "Developer", null) {
+                activity.openTool(ApiTesterFragment(), "apitester")
+            },
+            ToolCard("🛠️", "DevTools", "Console + REPL, inspect elemen, network, storage.", "Developer", null) {
+                activity.openTool(DevToolsFragment(), "devtools")
+            },
+            ToolCard("🚧", "Intercept", "Aturan intercept + breakpoint request fetch/XHR.", "Developer", null) {
+                activity.openTool(InterceptRulesFragment(), "intercept")
+            },
             ToolCard("🛡️", "AdBlock & Ekstensi", "Saklar script + impor .js.", "Privasi", null) {
                 activity.openTool(UserscriptsFragment(), "userscripts")
             },
             ToolCard("🔑", "Kata Sandi", "Simpan + isi otomatis di browser.", "Privasi", null) {
                 activity.openTool(PasswordsFragment(), "passwords")
             },
+            ToolCard("💾", "Backup & Restore", "Satu file .tgz terenkripsi passphrase berisi semua data app.", "Data", null) {
+                activity.openTool(BackupRestoreFragment(), "backup")
+            },
             ToolCard("📶", "Bagikan via WiFi", "Server file LAN + kode QR untuk perangkat lain.", "Jaringan", null) {
                 activity.openTool(FileSharingFragment(), "sharing")
+            },
+            ToolCard("🎛️", "Remote Control", "Tambah / jeda / lanjut unduhan dari perangkat lain di WiFi yang sama.", "Jaringan", null) {
+                activity.openTool(FileSharingFragment(), "sharing")
+            },
+            ToolCard("🌐", "Proxy & DNS", "Proxy HTTP/SOCKS5 + DNS kustom (tersimpan).", "Jaringan", null) {
+                showProxyDialog()
             }
         )
     }
@@ -241,6 +323,64 @@ class ToolsFragment : Fragment() {
             layout.setOnClickListener { card.onClick() }
             grid.addView(layout)
         }
+    }
+
+    /**
+     * Proxy & DNS (Batch C, port iOS Models.swift): dialog pengaturan.
+     * WebView Android TIDAK bisa memakai proxy per aplikasi — proxy di
+     * sini dipakai klien HTTP internal (ApiTester); proxy browsing
+     * pakai proxy sistem di Pengaturan WiFi. DNS kustom hanya tersimpan.
+     */
+    private fun showProxyDialog() {
+        val ctx = requireContext()
+        val settings = MdmSettings(ctx)
+        val layout = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 24)
+        }
+        fun label(text: String) = TextView(ctx).apply { this.text = text; layout.addView(this) }
+        fun edit(text: String, hint: String) = EditText(ctx).apply {
+            setText(text); this.hint = hint; layout.addView(this)
+        }
+        val enableCheck = android.widget.CheckBox(ctx).apply {
+            text = "Pakai proxy (klien HTTP internal)"
+            isChecked = settings.proxyEnabled
+            layout.addView(this)
+        }
+        label("Host proxy")
+        val hostEdit = edit(settings.proxyHost, "proxy.contoh.com")
+        label("Port")
+        val portEdit = edit(settings.proxyPort.toString(), "8080")
+        label("Jenis")
+        val typeSpinner = android.widget.Spinner(ctx).apply {
+            adapter = android.widget.ArrayAdapter(ctx, android.R.layout.simple_spinner_item, listOf("HTTP", "SOCKS5"))
+            setSelection(if (settings.proxyType == "SOCKS5") 1 else 0)
+            layout.addView(this)
+        }
+        label("DNS kustom (pisah koma, mis. 1.1.1.1, 8.8.8.8)")
+        val dnsEdit = edit(settings.customDns, "1.1.1.1, 8.8.8.8")
+        label("WebView tidak bisa memakai proxy per aplikasi — proxy browsing pakai proxy sistem di Pengaturan WiFi. DNS kustom hanya tersimpan di perangkat.")
+        android.app.AlertDialog.Builder(ctx)
+            .setTitle("Proxy & DNS")
+            .setView(layout)
+            .setPositiveButton("Simpan") { _, _ ->
+                val port = portEdit.text.toString().trim().toIntOrNull()
+                if (port == null || port <= 0 || port > 65535) {
+                    Toast.makeText(ctx, "Port harus angka 1–65535.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                settings.proxyEnabled = enableCheck.isChecked
+                settings.proxyHost = hostEdit.text.toString().trim()
+                settings.proxyPort = port
+                settings.proxyType = if (typeSpinner.selectedItemPosition == 1) "SOCKS5" else "HTTP"
+                settings.customDns = dnsEdit.text.toString().trim()
+                ApiTesterSender.proxy = if (settings.proxyEnabled && settings.proxyHost.isNotBlank()) {
+                    ApiProxy(settings.proxyHost, settings.proxyPort, settings.proxyType == "SOCKS5")
+                } else null
+                Toast.makeText(ctx, "Proxy & DNS tersimpan.", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     private fun refreshClearHistoryButton() {

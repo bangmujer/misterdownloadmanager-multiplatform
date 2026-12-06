@@ -22,7 +22,7 @@ import java.util.concurrent.Executors
  * - Metode lain → 405.
  * - Berhenti saat halaman ditutup (foreground-only, seperti sumbernya).
  */
-class FileSharingServer(private val root: File) {
+class FileSharingServer(private val root: File, private val remote: RemoteControl? = null) {
     val token: String = buildString {
         val bytes = ByteArray(4)
         SecureRandom().nextBytes(bytes)
@@ -98,11 +98,15 @@ class FileSharingServer(private val root: File) {
             val method = parts[0]
             val rawTarget = parts[1]
             var contentLength = 0
+            var authHeader: String? = null
             while (true) {
                 val line = input.readLine() ?: break
                 if (line.isEmpty()) break
                 if (line.startsWith("Content-Length:", ignoreCase = true)) {
                     contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                }
+                if (line.startsWith("Authorization:", ignoreCase = true)) {
+                    authHeader = line.substringAfter(":").trim()
                 }
             }
             if (contentLength > 0) {
@@ -118,9 +122,13 @@ class FileSharingServer(private val root: File) {
             val query = rawTarget.substringAfter("?", "")
             val params = query.split("&").mapNotNull {
                 val eq = it.indexOf('=')
-                if (eq < 0) null else it.substring(0, eq) to it.substring(eq + 1)
+                if (eq < 0) null else it.substring(0, eq) to URLDecoder.decode(it.substring(eq + 1), "UTF-8")
             }.toMap()
-            if (params["token"] != token) {
+            // Token lewat ?token= ATAU header Authorization: Bearer (port iOS).
+            val tokenOk = params["token"] == token ||
+                (authHeader != null && authHeader.startsWith("Bearer ", ignoreCase = true) &&
+                    authHeader.substring("Bearer ".length).trim() == token)
+            if (!tokenOk) {
                 respond(output, 403, "text/plain", "Token tidak valid.".toByteArray())
                 return
             }
@@ -130,12 +138,42 @@ class FileSharingServer(private val root: File) {
                 respond(output, 403, "text/plain", "Jalur tidak diizinkan.".toByteArray())
                 return
             }
+            // --- Remote Control (Batch C, port iOS RemoteServer) ---
+            if (remote != null && segments.isNotEmpty()) {
+                val action = segments[0].lowercase()
+                if (action == "add" && method == "GET") {
+                    val addUrl = params["url"]
+                    if (addUrl.isNullOrBlank()) {
+                        respond(output, 400, "text/plain", "Parameter url wajib diisi.".toByteArray())
+                        return
+                    }
+                    val ok = try { remote.addDownload(addUrl) } catch (_: Exception) { false }
+                    if (!ok) {
+                        respond(output, 400, "text/plain", "Link tidak bisa di-resolve / tidak ada kandidat unduhan.".toByteArray())
+                        return
+                    }
+                    respondRedirect(output, "/?token=$token")
+                    return
+                }
+                if ((action == "pause" || action == "resume") && method == "GET" && segments.size == 2) {
+                    val ok = if (action == "pause") remote.pauseDownload(segments[1]) else remote.resumeDownload(segments[1])
+                    if (!ok) {
+                        respond(output, 404, "text/plain", "Unduhan tidak ditemukan.".toByteArray())
+                        return
+                    }
+                    respondRedirect(output, "/?token=$token")
+                    return
+                }
+            }
+            // File sharing tinggal di /files (dan /files/<nama>); halaman
+            // akar menampilkan kendali unduhan + daftar file sekaligus.
+            val fileSegments = if (segments.isNotEmpty() && segments[0].equals("files", ignoreCase = true)) segments.drop(1) else segments
             var file = root
-            for (seg in segments) file = File(file, seg)
+            for (seg in fileSegments) file = File(file, seg)
             when (method) {
                 "GET", "HEAD" -> {
                     if (file.isDirectory) {
-                        respond(output, 200, "text/html; charset=utf-8", listingHtml(segments, file).toByteArray(Charsets.UTF_8))
+                        respond(output, 200, "text/html; charset=utf-8", rootHtml(fileSegments, file).toByteArray(Charsets.UTF_8))
                     } else if (file.isFile) {
                         val bytes = if (method == "HEAD") ByteArray(0) else file.readBytes()
                         respond(output, 200, contentTypeFor(file.name), bytes,
@@ -161,21 +199,48 @@ class FileSharingServer(private val root: File) {
         }
     }
 
-    private fun listingHtml(segments: List<String>, dir: File): String {
+    /** Halaman akar: kendali unduhan (Remote Control) + daftar file. */
+    private fun rootHtml(segments: List<String>, dir: File): String {
         val sb = StringBuilder()
-        sb.append("<!doctype html><html><head><meta charset=utf-8><title>MDM — Berbagi File</title></head><body>")
-        sb.append("<h1>MDM — Berbagi File</h1>")
+        sb.append("<!doctype html><html><head><meta charset=utf-8><title>MDM — Remote Control</title></head><body>")
+        sb.append("<h1>MDM — Remote Control</h1>")
+        if (remote != null) {
+            sb.append("<h2>Unduhan</h2>")
+            sb.append("<form action=\"/add\" method=\"get\">")
+            sb.append("<input type=\"hidden\" name=\"token\" value=\"").append(token).append("\">")
+            sb.append("<input name=\"url\" size=\"60\" placeholder=\"Tempel link di sini\"> ")
+            sb.append("<button type=\"submit\">Tambah unduhan</button></form>")
+            val downloads = remote.downloads
+            if (downloads.isEmpty()) {
+                sb.append("<p>Belum ada unduhan.</p>")
+            } else {
+                sb.append("<table border=\"1\" cellpadding=\"6\"><tr><th>File</th><th>Status</th><th>Progres</th><th></th></tr>")
+                for (d in downloads) {
+                    val pct = (d.progress * 100).toInt()
+                    sb.append("<tr><td>").append(htmlEscape(d.fileName)).append("</td><td>").append(htmlEscape(d.state))
+                        .append("</td><td>").append(pct).append("% (").append(d.downloaded).append(" / ").append(d.total).append(" B)</td><td>")
+                    if (d.state == "DOWNLOADING" || d.state == "QUEUED") {
+                        sb.append("<a href=\"/pause/").append(java.net.URLEncoder.encode(d.id, "UTF-8")).append("?token=").append(token).append("\">Jeda</a>")
+                    } else if (d.state == "PAUSED" || d.state == "FAILED") {
+                        sb.append("<a href=\"/resume/").append(java.net.URLEncoder.encode(d.id, "UTF-8")).append("?token=").append(token).append("\">Lanjut</a>")
+                    }
+                    sb.append("</td></tr>")
+                }
+                sb.append("</table>")
+            }
+        }
+        sb.append("<h2>Berkas</h2>")
         val path = segments.joinToString("/")
         sb.append("<p>").append(if (path.isEmpty()) "/" else "/$path").append("</p>")
         if (segments.isNotEmpty()) {
             val up = segments.dropLast(1).joinToString("/")
-            sb.append("<p><a href=\"/").append(up).append("?token=").append(token).append("\">.. naik</a></p>")
+            sb.append("<p><a href=\"/files/").append(up).append("?token=").append(token).append("\">.. naik</a></p>")
         }
         sb.append("<ul>")
         val entries = dir.listFiles()?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) ?: emptyList()
         for (entry in entries) {
             val rel = (segments + entry.name).joinToString("/")
-            val href = "/" + rel.split("/").joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") } + "?token=$token"
+            val href = "/files/" + rel.split("/").joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") } + "?token=$token"
             val label = if (entry.isDirectory) entry.name + "/" else entry.name + " (" + DownloadEngine.formatBytes(entry.length()) + ")"
             sb.append("<li><a href=\"").append(href).append("\">").append(htmlEscape(label)).append("</a>")
             if (!entry.isDirectory) sb.append(" <a href=\"").append(href).append("\">[unduh]</a>")
@@ -210,9 +275,17 @@ class FileSharingServer(private val root: File) {
         .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         .replace("\"", "&quot;")
 
+    private fun respondRedirect(out: java.io.OutputStream, location: String) {
+        val head = "HTTP/1.1 302 Found\r\nLocation: $location\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        out.write(head.toByteArray(Charsets.UTF_8))
+        out.flush()
+    }
+
     private fun respond(out: java.io.OutputStream, code: Int, contentType: String, body: ByteArray, extraHeaders: String = "") {
         val status = when (code) {
             200 -> "OK"
+            302 -> "Found"
+            400 -> "Bad Request"
             403 -> "Forbidden"
             404 -> "Not Found"
             405 -> "Method Not Allowed"

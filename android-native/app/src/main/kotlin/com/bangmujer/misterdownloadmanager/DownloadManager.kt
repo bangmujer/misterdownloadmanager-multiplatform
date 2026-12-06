@@ -360,6 +360,13 @@ class DownloadManager(private val context: Context) {
         notifyChanged()
     }
 
+    /** Hapus dari daftar saja, file tetap ada (port iOS manage_download "remove"). */
+    fun removeFromList(job: DownloadJob) {
+        synchronized(jobs) { jobs.remove(job) }
+        save()
+        notifyChanged()
+    }
+
     fun clearCompleted() {
         synchronized(jobs) { jobs.removeAll { it.status == DownloadStatus.COMPLETED } }
         save()
