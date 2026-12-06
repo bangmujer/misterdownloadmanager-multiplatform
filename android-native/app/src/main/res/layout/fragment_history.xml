@@ -58,6 +58,43 @@
                 android:textStyle="bold" />
 
             <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:paddingTop="4dp">
+
+                <EditText
+                    android:id="@+id/fileSearchInput"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:hint="Cari file…" />
+
+                <Spinner
+                    android:id="@+id/fileSortSpinner"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" />
+
+                <Button
+                    android:id="@+id/fileUpButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="↑" />
+
+                <Button
+                    android:id="@+id/fileShareButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="📶" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/filePathText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textColor="#888888" />
+
+            <LinearLayout
                 android:id="@+id/filesContainer"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

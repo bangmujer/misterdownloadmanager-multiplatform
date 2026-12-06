@@ -33,6 +33,41 @@
         android:paddingTop="4dp"
         android:textColor="#888888" />
 
+    <!-- Tempel Link (slice 3): paste link apa pun → resolve → pilih kandidat → antre. -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingTop="8dp">
+
+        <EditText
+            android:id="@+id/linkInput"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:hint="Tempel link (YouTube / MEGA / Terabox / …)"
+            android:inputType="textUri"
+            android:imeOptions="actionSearch" />
+
+        <Button
+            android:id="@+id/resolveButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Cari" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/resolveStatus"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:textColor="#888888" />
+
+    <LinearLayout
+        android:id="@+id/candidatesContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical" />
+
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
