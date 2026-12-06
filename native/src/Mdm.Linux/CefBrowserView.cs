@@ -49,7 +49,10 @@ public sealed class CefBrowserView : DrawingArea
     public event Action<string>? AddressChanged;
     public event Action<bool, bool, bool>? LoadingChanged;
 
-    public CefBrowserView(string startUrl)
+    /// <summary>Hasil cari di halaman (v0.6.0): (total cocok, ordinal aktif).</summary>
+    public event Action<int, int>? FindResult;
+
+    public CefBrowserView(string startUrl, CefRequestContext? requestContext = null)
     {
         CanFocus = true;
         AddEvents((int)(EventMask.ButtonPressMask | EventMask.ButtonReleaseMask |
@@ -59,6 +62,7 @@ public sealed class CefBrowserView : DrawingArea
         _client = new MdmClient(this);
         _client.ChannelMessage += OnChannelMessage;
         _client.BrowserCreated += b => _browser = b;
+        _client.FindResult += (count, ordinal) => FindResult?.Invoke(count, ordinal);
 
         var windowInfo = CefWindowInfo.Create();
         windowInfo.SetAsWindowless(IntPtr.Zero, false);
@@ -69,7 +73,7 @@ public sealed class CefBrowserView : DrawingArea
         // browser lewat task di UI thread; browser-nya tiba lewat
         // OnAfterCreated → BrowserCreated → _browser.
         if (!CefRuntime.PostTask(CefThreadId.UI,
-                new CreateBrowserTask(windowInfo, _client, new CefBrowserSettings(), startUrl)))
+                new CreateBrowserTask(windowInfo, _client, new CefBrowserSettings(), startUrl, requestContext)))
         {
             MdmDebug.Log("PostTask UI gagal — browser tidak dibuat");
         }
@@ -105,6 +109,42 @@ public sealed class CefBrowserView : DrawingArea
     public void GoForward() { if (_browser?.CanGoForward == true) _browser.GoForward(); }
     public void Reload() => _browser?.Reload();
     public string LastMediaJson => _lastMediaJson;
+    public string CurrentUrl => _currentUrl;
+
+    /// <summary>Cari di halaman (v0.6.0): hasil via event FindResult.</summary>
+    public void Find(string text, bool forward, bool findNext) =>
+        _browser?.GetHost().Find(text, forward, false, findNext);
+    public void StopFinding() => _browser?.GetHost().StopFinding(true);
+
+    /// <summary>Terapkan pengaturan situs untuk tab ini (v0.6.0, port iOS):
+    /// UA override + gambar + JS lewat preferensi request context CEF.</summary>
+    public void ApplySiteSettings(SiteSetting setting, string defaultUa, string mobileUa, string desktopUa)
+    {
+        try
+        {
+            var rc = _browser?.GetHost().GetRequestContext();
+            if (rc == null) return;
+            var ua = setting.EffectiveUserAgent(defaultUa, mobileUa, desktopUa);
+            SetPref(rc, "general.useragent_override", ua ?? "");
+            SetPref(rc, "webkit.webprefs.images_enabled", setting.ImagesEnabled);
+            SetPref(rc, "webkit.webprefs.javascript_enabled", setting.JavaScriptEnabled);
+        }
+        catch { }
+    }
+
+    private static void SetPref(CefRequestContext rc, string name, string value)
+    {
+        var v = CefValue.Create();
+        v.SetString(value);
+        rc.SetPreference(name, v, out _);
+    }
+
+    private static void SetPref(CefRequestContext rc, string name, bool value)
+    {
+        var v = CefValue.Create();
+        v.SetBool(value);
+        rc.SetPreference(name, v, out _);
+    }
 
     internal (int Width, int Height) ViewSize => (_viewWidth, _viewHeight);
 
@@ -520,19 +560,32 @@ public sealed class CreateBrowserTask : CefTask
     private readonly CefClient _client;
     private readonly CefBrowserSettings _settings;
     private readonly string _url;
+    private readonly CefRequestContext? _requestContext;
 
-    public CreateBrowserTask(CefWindowInfo windowInfo, CefClient client, CefBrowserSettings settings, string url)
+    public CreateBrowserTask(CefWindowInfo windowInfo, CefClient client, CefBrowserSettings settings, string url, CefRequestContext? requestContext = null)
     {
         _windowInfo = windowInfo;
         _client = client;
         _settings = settings;
         _url = url;
+        _requestContext = requestContext;
     }
 
     protected override void Execute()
     {
         MdmDebug.Log("CreateBrowserTask.Execute (UI thread)");
-        CefBrowserHost.CreateBrowser(_windowInfo, _client, _settings, _url, null, null);
+        CefBrowserHost.CreateBrowser(_windowInfo, _client, _settings, _url, null, _requestContext);
+    }
+}
+
+/// <summary>Handler hasil cari di halaman (v0.6.0).</summary>
+public sealed class MdmFindHandler : CefFindHandler
+{
+    public event Action<int, int>? FindResult;
+
+    protected override void OnFindResult(CefBrowser browser, int identifier, int count, CefRectangle selectionRect, int activeMatchOrdinal, bool finalUpdate)
+    {
+        if (finalUpdate) FindResult?.Invoke(count, activeMatchOrdinal);
     }
 }
 
@@ -542,9 +595,11 @@ public sealed class MdmClient : CefClient
     private readonly MdmRenderHandler _renderHandler;
     private readonly MdmLoadHandler _loadHandler;
     private readonly MdmLifeSpanHandler _lifeSpanHandler;
+    private readonly MdmFindHandler _findHandler;
 
     public event Action<string, string>? ChannelMessage;
     public event Action<CefBrowser>? BrowserCreated;
+    public event Action<int, int>? FindResult;
 
     public MdmClient(CefBrowserView view)
     {
@@ -552,11 +607,14 @@ public sealed class MdmClient : CefClient
         _renderHandler = new MdmRenderHandler(view);
         _loadHandler = new MdmLoadHandler(view);
         _lifeSpanHandler = new MdmLifeSpanHandler(b => BrowserCreated?.Invoke(b));
+        _findHandler = new MdmFindHandler();
+        _findHandler.FindResult += (count, ordinal) => FindResult?.Invoke(count, ordinal);
     }
 
     protected override CefRenderHandler GetRenderHandler() => _renderHandler;
     protected override CefLoadHandler GetLoadHandler() => _loadHandler;
     protected override CefLifeSpanHandler GetLifeSpanHandler() => _lifeSpanHandler;
+    protected override CefFindHandler GetFindHandler() => _findHandler;
 
     protected override bool OnProcessMessageReceived(CefBrowser browser, CefFrame frame, CefProcessId sourceProcess, CefProcessMessage message)
     {
