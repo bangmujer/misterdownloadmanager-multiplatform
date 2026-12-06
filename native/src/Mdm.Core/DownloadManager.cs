@@ -34,8 +34,8 @@ public sealed class DownloadJob
 /// Antrean unduhan (port Dart DownloadManager):
 /// maks 3 unduhan jalan bareng, sisanya antre. Jeda/lanjut memakai
 /// Range-append ke file parsial (MEGA selalu mulai ulang dari 0 karena
-/// cipher-nya bergantung pada offset byte — dekripsinya sendiri datang
-/// di slice 3 Platform). Antrean yang belum selesai tersimpan di file
+/// cipher-nya bergantung pada offset byte; dekripsi AES-128-CTR-nya ada
+/// di MegaCrypto/MegaClient, slice 3 Platform). Antrean yang belum selesai tersimpan di file
 /// JSON lokal dan dipulihkan saat app dibuka lagi (status jalan → jeda).
 /// UI-agnostik: beri tahu perubahan lewat event JobsChanged; UI yang
 /// mengatur Dispatcher/Invoke-nya sendiri (WPF: Dispatcher, GTK: Application.Invoke).
@@ -245,12 +245,15 @@ public sealed class DownloadManager
 
         try
         {
-            job.FilePath ??= TargetPathFor(job);
             if (job.IsMegaEncrypted)
             {
-                // Dekripsi MEGA datang di slice 3 (Platform) — gagal dengan jelas, bukan diam-diam.
-                throw new NotSupportedException("MEGA terenkripsi: dekripsi datang di slice 3 (Platform).");
+                // MEGA (slice 3): minta link langsung + nama asli dari API,
+                // unduh ciphertext, lalu dekripsi AES-128-CTR ke file final.
+                await DownloadMegaAsync(job, progress, cts.Token);
+                if (job.Status == DownloadStatus.Downloading) MarkCompleted(job);
+                return;
             }
+            job.FilePath ??= TargetPathFor(job);
             if (job.Received > 0 && job.Size > 0 && File.Exists(job.FilePath))
             {
                 // Sinkronkan dengan ukuran file di disk (sumber kebenaran
@@ -292,6 +295,35 @@ public sealed class DownloadManager
             Notify();
             Pump();
         }
+    }
+
+    private async Task DownloadMegaAsync(
+        DownloadJob job, IProgress<(long Downloaded, long Total)> progress, CancellationToken token)
+    {
+        byte[] key;
+        string nodeId;
+        if (!string.IsNullOrEmpty(job.MegaKeyB64) && !string.IsNullOrEmpty(job.MegaNodeId))
+        {
+            key = Convert.FromBase64String(job.MegaKeyB64);
+            nodeId = job.MegaNodeId;
+        }
+        else
+        {
+            var link = MegaClient.ParseLink(new Uri(job.Url))
+                ?? throw new InvalidOperationException("Link MEGA tidak dikenali (id / kunci hilang).");
+            key = link.Key;
+            nodeId = link.NodeId;
+        }
+        var info = await MegaClient.FileInfoAsync(new MegaLink(nodeId, key), token);
+        job.Title = info.Name;
+        job.Size = info.Size;
+        job.FilePath ??= TargetPathFor(job);
+        var encPath = job.FilePath + ".enc";
+        // Ciphertext boleh multi-koneksi — dekripsi jalan terpisah di file lengkap.
+        await _engine.DownloadAsync(info.DownloadUrl, encPath, progress, token);
+        await MegaClient.DecryptFileAsync(encPath, job.FilePath, key, null, token);
+        try { File.Delete(encPath); } catch { }
+        job.Received = info.Size > 0 ? info.Size : new FileInfo(job.FilePath).Length;
     }
 
     private void MarkCompleted(DownloadJob job)

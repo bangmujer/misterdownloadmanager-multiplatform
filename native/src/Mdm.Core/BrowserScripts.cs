@@ -56,14 +56,23 @@ public static class BrowserScripts
 
     /// <summary>Satu skrip injeksi untuk tiap halaman selesai dimuat.
     /// chromeHeightPx = tinggi chrome MDM (dipakai lift.js);
-    /// timerMode = "virtualClock" | "resolver" | "both".</summary>
+    /// timerMode = "virtualClock" | "resolver" | "both".
+    /// enabledBuiltins = id file JS bawaan yang aktif (null = semua);
+    /// customScripts = sumber script kustom pengguna (diinjeksikan
+    /// setelah script bawaan). Selalu diawali helper __mdmEval untuk
+    /// eval JS berbalikan-nilai di Linux (CefGlue tidak punya
+    /// EvaluateScriptAsync — hasilnya diposting balik lewat MdmLog).</summary>
     public static string BuildInjectionScript(
         double chromeHeightPx = 64, bool compressPhotos = true,
-        string timerMode = "both", bool autoClickGetLink = true)
+        string timerMode = "both", bool autoClickGetLink = true,
+        IReadOnlySet<string>? enabledBuiltins = null,
+        IEnumerable<string>? customScripts = null)
     {
-        var parts = new List<string>(OrderedFiles.Length);
+        var parts = new List<string>(OrderedFiles.Length + 1);
+        parts.Add(EvalHelperJs);
         foreach (var file in OrderedFiles)
         {
+            if (enabledBuiltins != null && !enabledBuiltins.Contains(file)) continue;
             var js = Load(file)
                 .Replace("__CHROME_HEIGHT__", chromeHeightPx.ToString("0", CultureInfo.InvariantCulture))
                 .Replace("__COMPRESS__", compressPhotos ? "true" : "false")
@@ -71,6 +80,29 @@ public static class BrowserScripts
                 .Replace("__AUTO_GET_LINK__", autoClickGetLink ? "true" : "false");
             parts.Add(js);
         }
+        if (customScripts != null)
+        {
+            foreach (var js in customScripts) parts.Add(js);
+        }
         return string.Join("\n", parts);
     }
+
+    /// <summary>Helper eval berbalikan-nilai (Linux/CefGlue).
+    /// window.__mdmEval(id, code) mengevaluasi code lalu memposting
+    /// {mdmEval: true, id, result} ke MdmLog; hasil string apa adanya,
+    /// selain itu JSON.stringify. Error eval jadi string "ERR: ...".
+    /// Dipakai halaman Forensik (judul, daftar skrip, storage, probe).</summary>
+    public const string EvalHelperJs = """
+        (function () {
+          if (window.__mdmEval) return;
+          window.__mdmEval = function (id, code) {
+            var r;
+            try { r = eval(code); } catch (e) { r = 'ERR:' + (e && e.message || e); }
+            try {
+              MdmLog.postMessage(JSON.stringify({mdmEval: true, id: id,
+                result: typeof r === 'string' ? r : JSON.stringify(r)}));
+            } catch (_) {}
+          };
+        })();
+        """;
 }
