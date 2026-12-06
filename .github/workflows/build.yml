@@ -1,4 +1,4 @@
-name: "MDM multiplatform"
+name: "MJR Browser multiplatform"
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: mdm-multiplatform
+  group: mjr-browser-multiplatform
   cancel-in-progress: true
 
 jobs:
@@ -29,8 +29,8 @@ jobs:
           iscc native/installer/windows/installer.iss /DMyAppVersion=$ver
       - uses: actions/upload-artifact@v4
         with:
-          name: mdm-windows-native
-          path: native/installer/windows/installer-out/MisterDownloadManager-Windows-Setup.exe
+          name: mjr-windows-native
+          path: native/installer/windows/installer-out/MJRBrowser-Windows-Setup.exe
 
   build-linux-native:
     runs-on: ubuntu-latest
@@ -41,11 +41,11 @@ jobs:
           dotnet-version: "8.0.x"
       - run: dotnet build native/src/Mdm.Linux/Mdm.Linux.csproj -c Release --nologo
       - run: dotnet publish native/src/Mdm.Linux/Mdm.Linux.csproj -c Release -r linux-x64 --self-contained true -o publish-linux-native --nologo
-      - run: bash native/installer/linux/build-deb.sh publish-linux-native "$(cat VERSION | tr -d '[:space:]')" MisterDownloadManager-linux.deb
+      - run: bash native/installer/linux/build-deb.sh publish-linux-native "$(cat VERSION | tr -d '[:space:]')" MJRBrowser-linux.deb
       - uses: actions/upload-artifact@v4
         with:
-          name: mdm-linux-native
-          path: MisterDownloadManager-linux.deb
+          name: mjr-linux-native
+          path: MJRBrowser-linux.deb
 
   build-android-native:
     runs-on: ubuntu-latest
@@ -58,11 +58,11 @@ jobs:
       # Pure-JVM unit tests only (PlatformClientsTest + Slice5Test).
       # TorrentDownloadTest needs a live seeder + tracker rig on [::1],
       # so it runs locally only — see android-native/app/src/test.
-      - run: cd android-native && bash gradlew testDebugUnitTest --tests "com.bangmujer.misterdownloadmanager.PlatformClientsTest" --tests "com.bangmujer.misterdownloadmanager.Slice5Test" --console=plain
+      - run: cd android-native && bash gradlew testDebugUnitTest --tests "com.bangmujer.mjrbrowser.PlatformClientsTest" --tests "com.bangmujer.mjrbrowser.Slice5Test" --console=plain
       - run: cd android-native && bash gradlew assembleDebug --console=plain
       - uses: actions/upload-artifact@v4
         with:
-          name: mdm-android-native
+          name: mjr-android-native
           path: android-native/app/build/outputs/apk/debug/app-debug.apk
 
   publish:
@@ -86,18 +86,18 @@ jobs:
           echo "prev_tag=$PREV" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
-          name: mdm-windows-native
+          name: mjr-windows-native
           path: dist
       - uses: actions/download-artifact@v4
         with:
-          name: mdm-linux-native
+          name: mjr-linux-native
           path: dist
       - uses: actions/download-artifact@v4
         with:
-          name: mdm-android-native
+          name: mjr-android-native
           path: dist
       - run: |
-          mv dist/app-debug.apk dist/MisterDownloadManager.apk
+          mv dist/app-debug.apk dist/MJRBrowser.apk
           ls -la dist
       # Standard release notes (see .github/scripts/make-release-body.sh):
       # What's New / Improvements / Bug Fixes come from CHANGELOG.md,
@@ -109,19 +109,19 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.version.outputs.version }}
-          name: "Mister Download Manager v${{ steps.version.outputs.version }}"
+          name: "MJR Browser v${{ steps.version.outputs.version }}"
           body_path: body-v.md
           prerelease: ${{ steps.version.outputs.prerelease }}
           files: |
-            dist/MisterDownloadManager.apk
-            dist/MisterDownloadManager-Windows-Setup.exe
-            dist/MisterDownloadManager-linux.deb
+            dist/MJRBrowser.apk
+            dist/MJRBrowser-Windows-Setup.exe
+            dist/MJRBrowser-linux.deb
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "Mister Download Manager latest"
+          name: "MJR Browser latest"
           body_path: body-latest.md
           files: |
-            dist/MisterDownloadManager.apk
-            dist/MisterDownloadManager-Windows-Setup.exe
-            dist/MisterDownloadManager-linux.deb
+            dist/MJRBrowser.apk
+            dist/MJRBrowser-Windows-Setup.exe
+            dist/MJRBrowser-linux.deb
