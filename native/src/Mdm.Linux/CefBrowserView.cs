@@ -37,6 +37,7 @@ public sealed class CefBrowserView : DrawingArea
     private bool _popupVisible;
 
     private string _lastMediaJson = string.Empty;
+    private string _currentUrl = string.Empty;
 
     /// <summary>Media ditemukan (MdmMedia): JSON {type, url}.</summary>
     public event Action<string>? MediaFound;
@@ -142,13 +143,79 @@ public sealed class CefBrowserView : DrawingArea
     {
         try
         {
-            frame.ExecuteJavaScript(BrowserScripts.BuildInjectionScript(), frame.Url, 0);
+            _injectionScript ??= BuildCurrentInjectionScript();
+            frame.ExecuteJavaScript(_injectionScript, frame.Url, 0);
         }
         catch
         {
             // Injeksikan gagal (mis. shared-js tidak ikut ter-copy): jangan
             // jatuhkan browser; halaman tetap tampil tanpa skrip MDM.
         }
+    }
+
+    private string? _injectionScript;
+
+    private string BuildCurrentInjectionScript()
+    {
+        var settings = MdmSettings.Load();
+        var us = new UserscriptManager();
+        us.Load();
+        return BrowserScripts.BuildInjectionScript(
+            enabledBuiltins: us.EnabledBuiltinIds(settings),
+            customScripts: us.EnabledCustomSources());
+    }
+
+    /// <summary>Bangun ulang skrip injeksi (sesudah saklar userscript /
+    /// pengaturan berubah). Dipanggil UI setelah dialog ditutup.</summary>
+    public void RefreshInjectionScript() => _injectionScript = null;
+
+    private readonly Dictionary<string, TaskCompletionSource<string>> _pendingEvals = new();
+
+    /// <summary>Evaluasi JS dengan nilai balik lewat helper __mdmEval
+    /// (CefGlue tidak punya EvaluateScriptAsync — hasilnya diposting
+    /// balik lewat MdmLog sebagai {mdmEval: true, id, result}).
+    /// Dipakai halaman Forensik (judul, daftar skrip, storage, probe).</summary>
+    public async Task<string> EvalAsync(string js, int timeoutMs = 10000)
+    {
+        var frame = _browser?.GetMainFrame();
+        if (frame == null) return "";
+        var id = "e" + Guid.NewGuid().ToString("N")[..12];
+        var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_pendingEvals) _pendingEvals[id] = tcs;
+        try
+        {
+            var call = "__mdmEval(" + System.Text.Json.JsonSerializer.Serialize(id)
+                + ", " + System.Text.Json.JsonSerializer.Serialize(js) + ")";
+            frame.ExecuteJavaScript(call, frame.Url, 0);
+            using var cts = new CancellationTokenSource(timeoutMs);
+            using (cts.Token.Register(() => tcs.TrySetResult("")))
+            {
+                return await tcs.Task;
+            }
+        }
+        catch
+        {
+            return "";
+        }
+        finally
+        {
+            lock (_pendingEvals) _pendingEvals.Remove(id);
+        }
+    }
+
+    /// <summary>Isi otomatis kata sandi untuk host halaman saat ini.
+    /// Mengembalikan situs yang diisi, atau null bila tidak ada
+    /// kredensial tersimpan.</summary>
+    public string? AutofillForCurrentHost()
+    {
+        string host;
+        try { host = new Uri(_currentUrl).Host; } catch { return null; }
+        var entries = PasswordStore.ForHost(host);
+        if (entries.Count == 0) return null;
+        var frame = _browser?.GetMainFrame();
+        if (frame == null) return null;
+        frame.ExecuteJavaScript(AutofillScript.Build(entries[0]), frame.Url, 0);
+        return entries[0].Site;
     }
 
     private void OnChannelMessage(string channel, string payload)
@@ -164,6 +231,23 @@ public sealed class CefBrowserView : DrawingArea
                 ShareRequested?.Invoke(payload);
                 break;
             case "MdmLog":
+                if (ForensicStore.Instance.RecordFromJson(payload))
+                {
+                    MdmDebug.Log("forensic recorded");
+                    break;
+                }
+                if (ForensicStore.Instance.TryCompleteEval(payload, out var id, out var result))
+                {
+                    lock (_pendingEvals)
+                    {
+                        if (_pendingEvals.TryGetValue(id, out var tcs))
+                        {
+                            _pendingEvals.Remove(id);
+                            tcs.TrySetResult(result);
+                        }
+                    }
+                    break;
+                }
                 // Log halaman — dibuang di UI (tidak ada konsol di app).
                 break;
         }
@@ -339,7 +423,12 @@ public sealed class CefBrowserView : DrawingArea
         _ => (int)keyval,
     };
 
-    internal void NotifyAddress(string url) => AddressChanged?.Invoke(url);
+    internal void NotifyAddress(string url)
+    {
+        _currentUrl = url;
+        try { ForensicStore.Instance.SetHost(url); } catch { }
+        AddressChanged?.Invoke(url);
+    }
     internal void NotifyLoading(bool isLoading, bool canGoBack, bool canGoForward) =>
         LoadingChanged?.Invoke(isLoading, canGoBack, canGoForward);
 }
