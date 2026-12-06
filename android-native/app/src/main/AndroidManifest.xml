@@ -14,7 +14,7 @@
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="Mister Download Manager"
+        android:label="MJR Browser"
         android:supportsRtl="true"
         android:theme="@style/Theme.Mdm">
         <activity
