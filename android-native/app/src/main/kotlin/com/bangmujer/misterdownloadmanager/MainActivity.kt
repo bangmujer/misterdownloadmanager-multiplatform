@@ -64,6 +64,16 @@ class MainActivity : AppCompatActivity() {
     fun browserFragment(): BrowserFragment? =
         tabFragments[R.id.nav_browser] as? BrowserFragment
 
+    /** Fragmen Unduh yang sedang hidup (untuk fokus kotak Tempel Link). */
+    fun downloadsFragment(): DownloadsFragment? =
+        tabFragments[R.id.nav_downloads] as? DownloadsFragment
+
+    /** Pindah ke tab Unduh + fokus kotak Tempel Link (tujuan kartu Terabox/YouTube/MEGA). */
+    fun navigateToDownloadsAndFocusLink() {
+        navigateToDownloads()
+        downloadsFragment()?.focusLinkInput()
+    }
+
     /** Buka halaman Forensik untuk URL browser saat ini (dari toolbar). */
     fun showForensics() {
         val f = ForensicsFragment()

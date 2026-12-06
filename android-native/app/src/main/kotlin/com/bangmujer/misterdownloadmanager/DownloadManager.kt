@@ -30,7 +30,9 @@ data class DownloadJob(
     var received: Long = 0,
     var status: DownloadStatus = DownloadStatus.QUEUED,
     var error: String? = null,
-    var speedBps: Long = 0
+    var speedBps: Long = 0,
+    /** Waktu job dibuat (untuk sortir Terbaru/Terlama, paritas v1.1.20). */
+    var createdAt: Long = System.currentTimeMillis()
 ) {
     val progress: Double get() = if (size > 0) (received.toDouble() / size).coerceIn(0.0, 1.0) else 0.0
 
@@ -49,6 +51,7 @@ data class DownloadJob(
         put("received", received)
         put("status", status.name.lowercase())
         put("error", error)
+        put("createdAt", createdAt)
     }
 
     companion object {
@@ -74,7 +77,11 @@ data class DownloadJob(
                 filePath = j.optString("filePath").ifEmpty { null },
                 received = j.optLong("received", 0),
                 status = status,
-                error = j.optString("error").ifEmpty { null }
+                error = j.optString("error").ifEmpty { null },
+                // Antrean lama tanpa createdAt: id adalah millis saat dibuat.
+                createdAt = j.optLong("createdAt", 0).let {
+                    if (it == 0L) j.optString("id", "").toLongOrNull() ?: System.currentTimeMillis() else it
+                }
             )
         }
     }
@@ -322,6 +329,19 @@ class DownloadManager(private val context: Context) {
         synchronized(jobs) { jobs.removeAll { it.status == DownloadStatus.COMPLETED } }
         save()
         notifyChanged()
+    }
+
+    /** Jeda semua unduhan yang sedang berjalan (paritas v1.1.20: Jeda Semua). */
+    fun pauseAll() {
+        synchronized(jobs) { jobs.filter { it.status == DownloadStatus.DOWNLOADING } }
+            .forEach { pause(it) }
+    }
+
+    /** Lanjutkan semua yang dijeda + coba lagi semua yang gagal (paritas v1.1.20: Lanjutkan Semua). */
+    fun resumeAll() {
+        synchronized(jobs) {
+            jobs.filter { it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED }
+        }.forEach { resume(it) }
     }
 
     private fun pump() {
