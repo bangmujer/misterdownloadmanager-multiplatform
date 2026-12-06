@@ -1,5 +1,31 @@
 # Changelog — Mister Download Manager (multiplatform)
 
+## 0.7.0
+
+### Added
+- **Batch A — Browser**: halaman awal native (favorit + 6 mesin pencari + voice search, seksi privasi/reading/terbaru/sering/direkomendasikan), daftar bacaan (simpan halaman, tandai sudah dibaca), zoom per situs 50–200% (langkah 10%, berlaku live tanpa reload) + perbaikan viewport pinch-zoom, cetak halaman (dialog sistem). Riwayat browser terpisah (cap 500, dedupe berurutan, tab incognito tidak dicatat). Core baru: `StartPage`, `SiteZoom` (C# + Kotlin) + `pinch-zoom.js`.
+- **Batch B — AI agent 26 alat**: 5 alat lama diganti nama ke nama iOS (`page_info` → `get_page_info`, `pause_download`/`resume_download` → `manage_download`, `enqueue_link` → `add_download`) + 21 alat baru (file, tab, halaman, console, network, cookie, storage, API Tester). Nilai cookie TIDAK PERNAH dikirim ke model (nama/domain/path/masa berlaku saja); secret API disembunyikan. Core baru: `AiTools` (C# + Kotlin) + `DevToolsLog` (ring buffer 50/scope).
+- **Batch C — API Tester + Remote Control + Proxy & DNS + DevTools**: API Tester (simpan request, kirim, respons dirapikan; secret di SecretStore, bukan JSON) di 3 platform; Remote Control LAN (tambah/jeda/lanjut unduhan dari perangkat lain di WiFi yang sama, auth token/Bearer, server dual-stack); proxy HTTP/SOCKS5 (berlaku saat CEF start; DNS kustom hanya tersimpan — lihat Notes); DevTools kustom MDM (Console + REPL, inspect elemen, network, storage, info halaman; channel `MdmDevTools` ke-4) + **F12 DevTools ala Chrome** (DevTools Chromium asli di Windows/Linux; DevTools kustom MDM tetap ada). Core baru: `ApiTester`, `RemoteControl`, `ProxySettings`, `DevToolsStore` (C# + Kotlin) + 6 file `devtools-*.js`.
+- **Batch D — Forensik deep**: intercept/modify request (block, ganti URL, set header, ganti body, ganti respons), breakpoint (dialog jeda dengan edit URL/header/body, auto-lanjut 60 dtk), diff rekaman (endpoint/token/cookie/kripto baru vs baseline), laporan DRM (HTML). Perekam diperluas: nama cookie di event net (hanya header eksplisit — cookie HttpOnly/otomatis tidak terlihat dari JS). Core baru: `InterceptRule` (C# + Kotlin) + `intercept.js`; `ForensicStore` + `ForensicDiff` + `DrmReport`.
+- **Batch E — Backup & restore**: satu file `.tgz` terenkripsi passphrase (format SAMA dengan iOS v1.1.22, terverifikasi lintas-implementasi dua arah C#↔Kotlin): manifest + vault (PBKDF2-HMAC-SHA256 100 ribu iterasi + AES-GCM) + 8 file data JSON + file Downloads (kecuali `*.part`); restore SELALU minta passphrase, validasi manifest+vault dulu, buka ulang tab dari backup. Core baru: `BackupRestore` + `DesktopBackup` (C#) / `BackupRestore` + `AndroidBackup` (Kotlin).
+- **Batch F — Fitur Chrome/Brave**: terjemah halaman in-place (MENGGANTIKAN proxy v0.6.0 — `TranslateHelper` dihapus; baca teks via JS, terjemah via endpoint web Google Translate tanpa key, tulis balik via JS, "Tampilkan asli" tanpa reload; 20 bahasa), ekstensi Chrome di desktop (Web Store via "External Extensions" — Chromium unduh + pasang sendiri, aktif luncuran berikut; Load Unpacked langsung di Linux via CefGlue, di Windows via flag `--load-extension` saat start; kelola aktif/nonaktif/hapus), Widevine (status CDM + pasang via halaman uji EME). Android: terjemah saja (ekstensi mustahil di WebView; Widevine sudah native di WebView). Core baru: `PageTranslate`, `ChromeExtensions`, `WidevineStatus` (C# + `PageTranslate` Kotlin).
+- Versi 0.7.0 di semua tempat (file `VERSION`, `versionName` APK, subtitle header desktop, teks Tentang, versi creator HAR, `MdmVersion.Current`).
+
+### Fixed
+- Riwayat browser mencatat `about:blank` dari tab halaman awal — sekarang dilewati di Windows + Linux (ditemukan saat tes Batch A).
+- API Tester Linux: pilihan request di ListBox kadang salah saat nama sama — sekarang dicocokkan per `Id`, bukan referensi.
+- `parseResponse` Kotlin (Batch F): grup pasangan terjemah salah diiterasi (mengulang pasangan pertama) — sekarang iterasi elemen grup itu sendiri; C# sudah benar dari awal.
+- `JsonSerializer` bawaan meng-escape kutip jadi `\u0022` di skrip terjemah — sekarang `UnsafeRelaxedJsonEscaping` (`\"`, JS tetap valid, lebih mudah dibaca).
+- CefGlue `CefListValue` harus `SetSize` dulu sebelum `SetString` (ditemukan saat konversi manifest ekstensi Linux).
+
+### Notes
+- **DNS kustom (Batch C) HANYA DISIMPAN, belum dipakai di mana-mana** — proxy-nya yang jalan. DNS beneran butuh Secure DNS (DoH) di preferensi CEF desktop, dan di Android browsing tidak bisa diubah (WebView ikut DNS sistem). Menunggu jawaban Ruslim.
+- **Batas jujur Batch D**: intercept/breakpoint hanya fetch/XHR (bukan request awal halaman atau WebSocket); nama cookie hanya dari header eksplisit.
+- **Batas jujur Batch F**: terjemah memakai endpoint web Google Translate yang tidak resmi (bisa diganti); ekstensi Web Store aktif luncuran berikut (Windows: Load Unpacked juga); Widevine CDM software (L3) — layanan Verified Media Path bisa menolak/batasi kualitas; Chrome Sync / login akun Google tetap tidak bisa; Android tidak bisa ekstensi Chrome.
+- `TorrentDownloadTest.downloadFromRealSeeder` (Android) tetap gagal di sandbox Muse — butuh tracker + peer sungguhan; bukan regresi (103 tes selesai, hanya itu yang gagal). Di CI tes ini tetap jalan.
+- Tes v0.7.0: harness C# 245/0 (21 cek Batch F baru); Kotlin `V070Test` 13/13, `V070BTest` 9/9, `V070CTest` 7/7, `V070DTest` 5/5, `V070ETest` 7/7, `V070FTest` 10/10; full suite Android 102/103 (hanya TorrentDownloadTest lingkungan); `dotnet build` 0 error; smoke test Linux (xvfb) lolos.
+- `flutter analyze` tidak lagi dipakai di repo ini (Flutter sudah dihapus di v0.4.0).
+
 ## 0.6.0
 
 ### Added

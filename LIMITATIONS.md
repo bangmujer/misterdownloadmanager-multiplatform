@@ -1,4 +1,4 @@
-# Limitations — Mister Download Manager (multiplatform) v0.4.0 (native)
+# Limitations — Mister Download Manager (multiplatform) v0.7.0 (native)
 
 Honest limits. These are platform or architecture constraints, not bugs to report.
 
@@ -19,7 +19,9 @@ Honest limits. These are platform or architecture constraints, not bugs to repor
 
 ## Extensions
 
-- **Chrome-extension install (.crx / unpacked folder) is not supported in the native browsers (CefSharp/CEF).** For now, use userscripts (.js) — they run on all platforms. Android cannot run Chrome extensions at all (Chrome for Android never supported them).
+- **Chrome extensions work on desktop since v0.7.0** (Web Store IDs via Chromium's External Extensions + Load Unpacked; Windows unpacked loads at next launch, Linux immediately). **Android cannot run Chrome extensions at all** (Chrome for Android never supported them; WebView has no extension API) — use userscripts (.js) there instead.
+- **Widevine (v0.7.0, desktop): the CDM is software (L3) on an unverified host.** Services that require Verified Media Path may refuse playback or cap quality (e.g. max 720p). Chrome Sync / Google account login is not possible (Google closed Sync access for third-party Chromium browsers in 2021).
+- **Translate (v0.7.0) uses the unofficial Google web endpoint** (no API key). It works today but Google can change it without notice; the endpoint is replaceable in code.
 
 ## AI
 
@@ -32,7 +34,8 @@ Honest limits. These are platform or architecture constraints, not bugs to repor
 
 ## Forensics
 
-- **The recorder only observes.** Neither CefSharp nor CefGlue nor Android WebView offers request interception, so there is no request modify / breakpoint (v1.0.98 on iOS), no full-page PDF screenshot, and no Capture All as iOS does it. What the recorder does: log fetch/XHR/WebSocket/crypto.subtle/EME calls, JWT payloads, m3u8 keys, API endpoints, storage diffs, and secrets found in downloaded JS (heuristic — false positives possible). Content keys never leave the CDM.
+- **Custom DNS is stored only (v0.7.0).** The Proxy & DNS setting saves the DNS field, but nothing applies it yet. Real DNS needs Secure DNS (DoH) in CEF preferences on desktop; Android browsing follows the system DNS.
+- **The recorder observes, but since v0.7.0 it can also intercept.** Intercept rules and breakpoints work on fetch/XHR only — not on a page's earliest requests, not on WebSocket frames, and cookie names come only from explicit request headers (automatic/HttpOnly cookies are invisible from JS). There is no full-page PDF screenshot and no Capture All as iOS does it. What the recorder does: log fetch/XHR/WebSocket/crypto.subtle/EME calls, JWT payloads, m3u8 keys, API endpoints, storage diffs, and secrets found in downloaded JS (heuristic — false positives possible). Content keys never leave the CDM.
 - **Download Playing Video needs ffmpeg for HLS.** Direct video files download through the normal engine; HLS (.m3u8) segments are merged with the system ffmpeg — without it, the playlist + raw segments are saved and the user is told so.
 
 ## Signing
