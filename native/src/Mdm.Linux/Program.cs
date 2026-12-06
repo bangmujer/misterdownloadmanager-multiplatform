@@ -43,7 +43,7 @@ public static class Program
         // menjalankan aplikasi penuh → fork bomb (terbukti 2026-12-06:
         // 99 proses dalam 25 dtk, 0 yang menyelesaikan Initialize).
         var argv = new string[args.Length + 1];
-        argv[0] = Environment.ProcessPath ?? "MisterDownloadManager";
+        argv[0] = Environment.ProcessPath ?? "MJRBrowser";
         Array.Copy(args, 0, argv, 1, args.Length);
         // v0.7.0 Batch C: proxy dari pengaturan (berlaku saat CEF start;
         // ubah proxy → restart aplikasi). DNS kustom hanya tersimpan.
@@ -219,7 +219,7 @@ public sealed class MainWindow : Window
     private readonly Button _myFilesUpBtn;
     private readonly Label _myFilesPathLabel;
 
-    public MainWindow(string startUrl) : base("Mister Download Manager")
+    public MainWindow(string startUrl) : base("MJR Browser")
     {
         SetDefaultSize(1280, 800);
         SetPosition(WindowPosition.Center);
@@ -227,7 +227,7 @@ public sealed class MainWindow : Window
         var vbox = new Box(Orientation.Vertical, 0);
 
         // Header bar ala Adwaita
-        var header = new HeaderBar { Title = "Mister Download Manager", Subtitle = "v0.7.0 — native GTK", ShowCloseButton = true };
+        var header = new HeaderBar { Title = "MJR Browser", Subtitle = "v0.8.0 — native GTK", ShowCloseButton = true };
         Titlebar = header;
 
         // Antrean unduhan (Mdm.Core): pulihkan antrean yang belum selesai.
@@ -653,7 +653,7 @@ public sealed class MainWindow : Window
         _toolsClearHistoryBtn.Clicked += (_, _) => { HistoryStore.Clear(); RefreshHistory(); RefreshToolsPage(); };
         toolsOuter.PackStart(_toolsClearHistoryBtn, false, false, 0);
         toolsOuter.PackStart(new Label("Tentang") { Halign = Align.Start }, false, false, 0);
-        toolsOuter.PackStart(new Label("Mister Download Manager v0.7.0 — port native (Windows WPF, Linux GTK, Android Kotlin) dari MDM iOS (Swift/SwiftUI).\n\nYang sudah ada: browser + downloader (YouTube, MEGA, Terabox, sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan + AI + kata sandi + QR + forensik + berbagi file WiFi.\n\nYang belum di-port: pemutar media / musik (slice 4, ditunda atas arahan Ruslim).") { Halign = Align.Start, Wrap = true }, false, false, 0);
+        toolsOuter.PackStart(new Label("MJR Browser v0.8.0 — port native (Windows WPF, Linux GTK, Android Kotlin) dari MJR Browser iOS (Swift/SwiftUI).\n\nYang sudah ada: browser + downloader (YouTube, MEGA, Terabox, sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan + AI + kata sandi + QR + forensik + berbagi file WiFi.\n\nYang belum di-port: pemutar media / musik (slice 4, ditunda atas arahan Ruslim).") { Halign = Align.Start, Wrap = true }, false, false, 0);
         toolsScroll.Add(toolsOuter);
         toolsPaned.Pack2(toolsScroll, true, true);
         toolsPaned.Position = 220;
@@ -2888,7 +2888,7 @@ public sealed class MainWindow : Window
             if (pass != confirmEntry.Text) { statusLabel.Text = "Passphrase tidak sama dengan ulangannya."; return; }
             var chooser = new FileChooserDialog("Simpan backup", dialog, FileChooserAction.Save,
                 "Batal", ResponseType.Cancel, "Simpan", ResponseType.Accept);
-            chooser.CurrentName = "MDM-Backup-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".tgz";
+            chooser.CurrentName = "MJRBrowser-Backup-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".tgz";
             if (chooser.Run() != (int)ResponseType.Accept) { chooser.Destroy(); return; }
             var path = chooser.Filename;
             chooser.Destroy();
@@ -3285,7 +3285,7 @@ public sealed class MainWindow : Window
             var files = Directory.Exists(DownloadPaths.DownloadFolder)
                 ? Directory.GetFiles(DownloadPaths.DownloadFolder).Length : 0;
             var tabs = RunOnUi(() => window._browserTabs.Count);
-            return $"MDM v{MdmVersion.Current}. Download: {jobs.Count} total " +
+            return $"MJR Browser v{MdmVersion.Current}. Download: {jobs.Count} total " +
                 $"(aktif {jobs.Count(j => j.Status == DownloadStatus.Downloading)}, " +
                 $"antre {jobs.Count(j => j.Status == DownloadStatus.Queued)}, " +
                 $"selesai {jobs.Count(j => j.Status == DownloadStatus.Completed)}, " +
