@@ -29,9 +29,10 @@ class BrowserFragment : Fragment() {
         webView.settings.domStorageEnabled = true
         webView.settings.mediaPlaybackRequiresUserGesture = false
         // Bridge JS → Kotlin (MdmLog/MdmMedia/MdmShare) + skrip bersama MDM.
+        // MdmLog: pertama forensik (rekaman jaringan dll.), sisanya log biasa.
         MdmJsBridge.attach(
             webView,
-            onLog = { /* log halaman — dibuang di UI */ },
+            onLog = { msg -> ForensicStore.recordFromJson(msg) },
             onMedia = { json ->
                 lastMediaJson = json
                 binding.addressBar.hint = "Media: $json"
@@ -40,13 +41,23 @@ class BrowserFragment : Fragment() {
                 binding.addressBar.hint = "Share Terabox: $json"
             }
         )
-        val injectionScript = MdmJsBridge.buildInjectionScript(requireContext())
+        val userscripts = UserscriptManager(requireContext())
+        userscripts.load()
+        val injectionScript = MdmJsBridge.buildInjectionScript(
+            requireContext(),
+            enabledFiles = userscripts.enabledBuiltinFiles(),
+            customScripts = userscripts.enabledCustomSources()
+        )
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView, request: WebResourceRequest
             ): Boolean {
                 binding.addressBar.setText(request.url.toString())
                 return false
+            }
+
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                ForensicStore.setHost(url)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
@@ -69,11 +80,49 @@ class BrowserFragment : Fragment() {
         }
         binding.goButton.setOnClickListener { navigate() }
         binding.downloadButton.setOnClickListener { downloadLastMedia() }
+        binding.autofillButton.setOnClickListener { autofillForCurrentHost() }
+        binding.forensicsButton.setOnClickListener {
+            (requireActivity() as MainActivity).showForensics()
+        }
         binding.backButton.setOnClickListener { if (webView.canGoBack()) webView.goBack() }
         binding.forwardButton.setOnClickListener { if (webView.canGoForward()) webView.goForward() }
         binding.addressBar.setOnEditorActionListener { _, _, _ -> navigate(); true }
         if (savedInstanceState == null) webView.loadUrl("https://www.google.com")
         return binding.root
+    }
+
+    val currentUrl: String get() = _binding?.webView?.url ?: ""
+
+    /** Muat URL dari luar (mis. hasil pindaian QR). */
+    fun loadUrl(url: String) {
+        var u = url.trim()
+        if (u.isEmpty()) return
+        if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://$u"
+        _binding?.webView?.loadUrl(u)
+    }
+
+    /** Evaluasi JS dengan nilai balik (WebView evaluateJavascript).
+     * Hasil string dibungkus tanda kutip JSON oleh WebView — dibuka
+     * dengan JSONObject.quote-unwrap di pemanggil bila perlu. */
+    fun evalAsync(js: String, onResult: (String?) -> Unit) {
+        _binding?.webView?.evaluateJavascript(js, onResult)
+    }
+
+    /** Isi otomatis kata sandi untuk host halaman saat ini. */
+    private fun autofillForCurrentHost() {
+        val url = currentUrl
+        val host = try { android.net.Uri.parse(url).host ?: "" } catch (_: Exception) { "" }
+        if (host.isEmpty()) {
+            binding.addressBar.hint = "Tidak ada halaman yang dibuka."
+            return
+        }
+        val entries = PasswordStore.forHost(host)
+        if (entries.isEmpty()) {
+            binding.addressBar.hint = "Tidak ada kata sandi tersimpan untuk $host."
+            return
+        }
+        _binding?.webView?.evaluateJavascript(AutofillScript.build(entries[0]), null)
+        binding.addressBar.hint = "Kata sandi diisi untuk " + entries[0].site + "."
     }
 
     private fun navigate() {

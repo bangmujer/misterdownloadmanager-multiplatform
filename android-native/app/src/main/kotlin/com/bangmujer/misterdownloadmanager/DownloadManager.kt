@@ -17,7 +17,7 @@ enum class DownloadStatus { QUEUED, DOWNLOADING, PAUSED, COMPLETED, FAILED }
 /** Satu pekerjaan unduhan (port Kotlin dari Mdm.Core DownloadManager). JSON-nya kompatibel dengan antrean Flutter/C#. */
 data class DownloadJob(
     val id: String = System.currentTimeMillis().toString(),
-    val title: String = "file",
+    var title: String = "file",
     val url: String = "",
     val ext: String = "",
     var size: Long = 0,
@@ -266,6 +266,19 @@ class DownloadManager(private val context: Context) {
         return job
     }
 
+    /** Antre file MEGA terenkripsi (kunci disimpan base64 standar di antrean). */
+    fun enqueueMega(
+        title: String,
+        downloadUrl: String,
+        link: MegaLink,
+        ext: String = "",
+        platformLabel: String = "MEGA"
+    ): DownloadJob = enqueue(
+        title = title, url = downloadUrl, ext = ext, platformLabel = platformLabel,
+        isMegaEncrypted = true, megaNodeId = link.nodeId,
+        megaKeyB64 = android.util.Base64.encodeToString(link.key, android.util.Base64.NO_WRAP)
+    )
+
     fun pause(job: DownloadJob) {
         if (job.status != DownloadStatus.DOWNLOADING) return
         pausing.add(job.id)
@@ -349,12 +362,15 @@ class DownloadManager(private val context: Context) {
         }
 
         try {
+            if (job.isMegaEncrypted) {
+                // MEGA (slice 3): minta link langsung + nama asli dari API,
+                // unduh ciphertext, lalu dekripsi AES-128-CTR ke file final.
+                downloadMega(job, { received, t -> onProgress(received, t) }, cancelled)
+                if (job.status == DownloadStatus.DOWNLOADING) markCompleted(job)
+                return
+            }
             if (job.filePath == null) job.filePath = targetPathFor(job)
             val target = File(job.filePath!!)
-            if (job.isMegaEncrypted) {
-                // Dekripsi MEGA datang di slice 3 (Platform) — gagal dengan jelas, bukan diam-diam.
-                throw UnsupportedOperationException("MEGA terenkripsi: dekripsi datang di slice 3 (Platform).")
-            }
             if (job.received > 0 && target.exists()) {
                 // Sinkronkan dengan ukuran file di disk (sumber kebenaran
                 // setelah app mati mendadak di tengah tulis).
@@ -386,6 +402,34 @@ class DownloadManager(private val context: Context) {
             notifyChanged()
             pump()
         }
+    }
+
+    private fun downloadMega(
+        job: DownloadJob,
+        onProgress: (Long, Long) -> Unit,
+        cancelled: AtomicBoolean
+    ) {
+        val key: ByteArray
+        val nodeId: String
+        if (!job.megaKeyB64.isNullOrEmpty() && !job.megaNodeId.isNullOrEmpty()) {
+            key = android.util.Base64.decode(job.megaKeyB64, android.util.Base64.DEFAULT)
+            nodeId = job.megaNodeId
+        } else {
+            val link = MegaClient.parseLink(java.net.URI(job.url))
+                ?: throw IllegalStateException("Link MEGA tidak dikenali (id / kunci hilang).")
+            key = link.key
+            nodeId = link.nodeId
+        }
+        val info = MegaClient.fileInfo(MegaLink(nodeId, key))
+        job.title = info.name
+        job.size = info.size
+        if (job.filePath == null) job.filePath = targetPathFor(job)
+        val encFile = File(job.filePath + ".enc")
+        // Ciphertext boleh multi-koneksi — dekripsi jalan terpisah di file lengkap.
+        engine.download(info.downloadUrl, encFile, onProgress) { cancelled.get() }
+        MegaClient.decryptFile(encFile, File(job.filePath!!), key)
+        runCatching { encFile.delete() }
+        job.received = if (info.size > 0) info.size else File(job.filePath!!).length()
     }
 
     private fun markCompleted(job: DownloadJob) {

@@ -49,22 +49,30 @@ object MdmJsBridge {
         webView.addJavascriptInterface(MdmChannel(onShare), "MdmShare")
     }
 
-    /** Satu skrip injeksi untuk tiap halaman selesai dimuat. */
+    /** Satu skrip injeksi untuk tiap halaman selesai dimuat.
+     * enabledFiles = file bawaan yang aktif (null = semua); customScripts
+     * = sumber script kustom yang aktif, ditempel sesudah bawaan. */
     fun buildInjectionScript(
         context: Context,
         chromeHeightPx: Int = 64,
         compressPhotos: Boolean = true,
         timerMode: String = "both",
-        autoClickGetLink: Boolean = true
+        autoClickGetLink: Boolean = true,
+        enabledFiles: Set<String>? = null,
+        customScripts: List<String>? = null
     ): String {
         val sb = StringBuilder()
         for (file in SCRIPT_FILES) {
+            if (enabledFiles != null && file !in enabledFiles) continue
             val js = context.assets.open(file).bufferedReader().use { it.readText() }
                 .replace("__CHROME_HEIGHT__", chromeHeightPx.toString())
                 .replace("__COMPRESS__", compressPhotos.toString())
                 .replace("__TIMER_MODE__", timerMode)
                 .replace("__AUTO_GET_LINK__", autoClickGetLink.toString())
             sb.append(js).append('\n')
+        }
+        if (customScripts != null) {
+            for (src in customScripts) sb.append(src).append('\n')
         }
         return sb.toString()
     }
