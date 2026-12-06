@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# make-release-body.sh — build the standardized MDM multiplatform release body.
+# make-release-body.sh — build the standardized MJR Browser multiplatform release body.
 #
 # Usage:
 #   make-release-body.sh <tag> <version> <prev_tag|-> <prerelease true|false>
@@ -30,7 +30,7 @@ VERSION=${2:?version required}
 PREV_TAG=${3:-"-"}
 [ -z "$PREV_TAG" ] && PREV_TAG="-"
 PRERELEASE=${4:-false}
-REPO="bangmujer/misterdownloadmanager-multiplatform"
+REPO="bangmujer/mjr-browser-multiplatform"
 BASE_URL="https://github.com/$REPO"
 
 # --- CHANGELOG.md excerpt ---------------------------------------------------
@@ -70,7 +70,7 @@ release_assets() {
     list=$(gh release view "$TAG" --json assets --jq '.assets[].name' 2>/dev/null || true)
     [ -n "$list" ] && { printf '%s\n' "$list"; return 0; }
   fi
-  printf '%s\n' MisterDownloadManager.apk MisterDownloadManager-Windows-Setup.exe MisterDownloadManager-linux.deb
+  printf '%s\n' MJRBrowser.apk MJRBrowser-Windows-Setup.exe MJRBrowser-linux.deb
 }
 
 # --- Full Changelog link ------------------------------------------------------
@@ -91,12 +91,12 @@ fi
 # --- Assemble ------------------------------------------------------------------
 {
   if [ "$TAG" = "latest" ]; then
-    echo "Rolling release — always the newest Mister Download Manager build (currently v$VERSION)."
+    echo "Rolling release — always the newest MJR Browser build (currently v$VERSION)."
     echo
     echo "See the versioned release: $BASE_URL/releases/tag/v$VERSION"
     echo
   fi
-  echo "Mister Download Manager $VERSION — multiplatform (Android, Windows, Linux). Browser + downloader (YouTube, MEGA, Terabox, short-link resolver) + download history."
+  echo "MJR Browser $VERSION — multiplatform (Android, Windows, Linux). Browser + downloader (YouTube, MEGA, Terabox, short-link resolver) + download history."
   echo
   if [ "$PRERELEASE" = "true" ]; then
     echo "> **Pre-release:** this build is not stable yet. Expect rough edges; please report problems in the issue tracker."
@@ -139,9 +139,9 @@ fi
   echo "|---|---|"
   while IFS= read -r asset; do
     case "$asset" in
-      MisterDownloadManager.apk) echo "| Android | [MisterDownloadManager.apk]($BASE_URL/releases/download/$TAG/MisterDownloadManager.apk) |" ;;
-      MisterDownloadManager-Windows-Setup.exe) echo "| Windows | [MisterDownloadManager-Windows-Setup.exe]($BASE_URL/releases/download/$TAG/MisterDownloadManager-Windows-Setup.exe) |" ;;
-      MisterDownloadManager-linux.deb) echo "| Linux (.deb) | [MisterDownloadManager-linux.deb]($BASE_URL/releases/download/$TAG/MisterDownloadManager-linux.deb) |" ;;
+      MJRBrowser.apk) echo "| Android | [MJRBrowser.apk]($BASE_URL/releases/download/$TAG/MJRBrowser.apk) |" ;;
+      MJRBrowser-Windows-Setup.exe) echo "| Windows | [MJRBrowser-Windows-Setup.exe]($BASE_URL/releases/download/$TAG/MJRBrowser-Windows-Setup.exe) |" ;;
+      MJRBrowser-linux.deb) echo "| Linux (.deb) | [MJRBrowser-linux.deb]($BASE_URL/releases/download/$TAG/MJRBrowser-linux.deb) |" ;;
     esac
   done <<EOF
 $(release_assets)
@@ -157,7 +157,7 @@ EOF
   echo
   echo "- **Android:** download the APK, allow install from unknown sources, install."
   echo "- **Windows:** run the installer and follow the wizard."
-  echo "- **Linux:** \`sudo dpkg -i MisterDownloadManager-linux.deb\` (Debian/Ubuntu)."
+  echo "- **Linux:** \`sudo dpkg -i MJRBrowser-linux.deb\` (Debian/Ubuntu)."
   echo
   echo "## Full Changelog"
   echo
