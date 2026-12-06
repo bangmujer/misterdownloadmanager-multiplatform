@@ -16,10 +16,15 @@ namespace Mdm.Windows;
 /// dan skrip bersama diinjeksikan tiap main frame selesai dimuat
 /// (konteks JS dibuat ulang tiap navigasi; skrip menjaga diri dengan
 /// flag window.__mdm* per halaman).
+///
+/// MdmLog dirutekan tiga arah: JSON {mdmForensic: true} → ForensicStore,
+/// JSON {mdmEval: true} → penyelesaian EvalAsync yang menunggu,
+/// sisanya → LogMessage (debug/status bar).
 /// </summary>
 public sealed class BrowserBridge
 {
     private readonly ChromiumWebBrowser _browser;
+    private string? _injectionScript;
 
     /// <summary>Log dari halaman (MdmLog). Isi bebas — untuk debug.</summary>
     public event Action<string>? LogMessage;
@@ -37,13 +42,89 @@ public sealed class BrowserBridge
         var log = new MdmChannel();
         var media = new MdmChannel();
         var share = new MdmChannel();
-        log.Message += m => LogMessage?.Invoke(m);
+        log.Message += OnLogMessage;
         media.Message += m => MediaFound?.Invoke(m);
         share.Message += m => ShareRequested?.Invoke(m);
         browser.JavascriptObjectRepository.Register("MdmLog", log);
         browser.JavascriptObjectRepository.Register("MdmMedia", media);
         browser.JavascriptObjectRepository.Register("MdmShare", share);
         browser.FrameLoadEnd += OnFrameLoadEnd;
+        browser.AddressChanged += (_, _) =>
+        {
+            try { ForensicStore.Instance.SetHost(_browser.Address); } catch { }
+        };
+    }
+
+    private void OnLogMessage(string message)
+    {
+        if (ForensicStore.Instance.RecordFromJson(message))
+        {
+            MdmDebug.Log("forensic recorded");
+            return;
+        }
+        if (ForensicStore.Instance.TryCompleteEval(message, out var id, out var result))
+        {
+            lock (_pendingEvals)
+            {
+                if (_pendingEvals.TryGetValue(id, out var tcs))
+                {
+                    _pendingEvals.Remove(id);
+                    tcs.TrySetResult(result);
+                }
+            }
+            return;
+        }
+        LogMessage?.Invoke(message);
+    }
+
+    private readonly Dictionary<string, TaskCompletionSource<string>> _pendingEvals = new();
+
+    /// <summary>Evaluasi JS dengan nilai balik (CefSharp EvaluateScriptAsync).
+    /// Dipakai halaman Forensik (judul, daftar skrip, storage, probe).</summary>
+    public async Task<string> EvalAsync(string js, int timeoutMs = 10000)
+    {
+        var main = _browser.GetMainFrame();
+        if (main == null) return "";
+        try
+        {
+            using var cts = new CancellationTokenSource(timeoutMs);
+            var res = await main.EvaluateScriptAsync(js).WaitAsync(cts.Token);
+            if (!res.Success) return "";
+            return res.Result?.ToString() ?? "";
+        }
+        catch
+        {
+            return "";
+        }
+    }
+
+    /// <summary>Isi otomatis kata sandi untuk host halaman saat ini.
+    /// Mengembalikan situs yang diisi, atau null bila tidak ada
+    /// kredensial tersimpan / tidak ada kolom kata sandi.</summary>
+    public string? AutofillForCurrentHost()
+    {
+        string host;
+        try { host = new Uri(_browser.Address).Host; } catch { return null; }
+        var entries = PasswordStore.ForHost(host);
+        if (entries.Count == 0) return null;
+        var main = _browser.GetMainFrame();
+        if (main == null) return null;
+        main.ExecuteJavaScriptAsync(AutofillScript.Build(entries[0]));
+        return entries[0].Site;
+    }
+
+    /// <summary>Bangun ulang skrip injeksi (sesudah saklar userscript /
+    /// pengaturan berubah). Dipanggil UI setelah dialog ditutup.</summary>
+    public void RefreshInjectionScript() => _injectionScript = null;
+
+    private string BuildCurrentInjectionScript()
+    {
+        var settings = MdmSettings.Load();
+        var us = new UserscriptManager();
+        us.Load();
+        return BrowserScripts.BuildInjectionScript(
+            enabledBuiltins: us.EnabledBuiltinIds(settings),
+            customScripts: us.EnabledCustomSources());
     }
 
     private void OnFrameLoadEnd(object? sender, FrameLoadEndEventArgs e)
@@ -51,8 +132,8 @@ public sealed class BrowserBridge
         if (!e.Frame.IsMain) return;
         try
         {
-            var script = BrowserScripts.BuildInjectionScript();
-            e.Frame.ExecuteJavaScriptAsync(script);
+            _injectionScript ??= BuildCurrentInjectionScript();
+            e.Frame.ExecuteJavaScriptAsync(_injectionScript);
         }
         catch (Exception ex)
         {

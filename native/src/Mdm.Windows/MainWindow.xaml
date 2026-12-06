@@ -48,6 +48,8 @@
                    Text="https://www.google.com" />
           <Button Content="Buka" Click="Go_Click" />
           <Button Content="Unduh video" Click="DownloadVideo_Click" />
+          <Button Content="🔑 Isi kata sandi" Click="Autofill_Click" ToolTip="Isi kata sandi tersimpan untuk situs ini" />
+          <Button Content="🔍 Forensik" Click="Forensics_Click" ToolTip="Forensik halaman ini" />
         </StackPanel>
         <wpf:ChromiumWebBrowser x:Name="Browser" Grid.Row="1" />
         <StatusBar Grid.Row="2">
@@ -61,6 +63,8 @@
       <Grid x:Name="DownloadsPage" Visibility="Collapsed" Margin="16">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
           <RowDefinition Height="*" />
         </Grid.RowDefinitions>
         <StackPanel Grid.Row="0" Orientation="Horizontal">
@@ -68,7 +72,15 @@
           <Button Content="Bersihkan selesai" Click="ClearCompleted_Click" Margin="16,0,0,0" />
           <TextBlock x:Name="DownloadsSummary" Margin="16,6,0,0" Foreground="Gray" />
         </StackPanel>
-        <ScrollViewer Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto">
+        <!-- Tempel Link (slice 3): paste link apa pun → resolve → pilih kandidat → antre. -->
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12,0,0">
+          <TextBox x:Name="LinkInput" Width="420" VerticalContentAlignment="Center"
+                   ToolTip="Tempel link (YouTube / MEGA / Terabox / …)" />
+          <Button Content="Cari" Click="ResolveLink_Click" Margin="8,0,0,0" Padding="16,4" />
+          <Button Content="Pengaturan" Click="Settings_Click" Margin="8,0,0,0" Padding="12,4" />
+        </StackPanel>
+        <TextBlock x:Name="ResolveStatus" Grid.Row="2" Margin="0,6,0,0" Foreground="Gray" />
+        <ScrollViewer Grid.Row="3" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto">
           <StackPanel x:Name="DownloadsList" />
         </ScrollViewer>
       </Grid>
@@ -89,9 +101,78 @@
         <ScrollViewer Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto">
           <StackPanel x:Name="HistoryList" />
         </ScrollViewer>
-        <TextBlock Grid.Row="2" Text="File Saya" FontSize="16" FontWeight="Bold" Margin="0,12,0,4" />
+        <StackPanel Grid.Row="2" Margin="0,12,0,4">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock Text="File Saya" FontSize="16" FontWeight="Bold" />
+            <TextBox x:Name="MyFilesSearch" Width="200" Margin="16,0,0,0" TextChanged="MyFilesSearch_TextChanged"
+                     ToolTip="Cari file…" />
+            <ComboBox x:Name="MyFilesSort" Width="110" Margin="8,0,0,0" SelectionChanged="MyFilesSort_SelectionChanged">
+              <ComboBoxItem Content="Terbaru" IsSelected="True" />
+              <ComboBoxItem Content="Nama" />
+              <ComboBoxItem Content="Ukuran" />
+            </ComboBox>
+            <Button x:Name="MyFilesUpBtn" Content="↑" Click="MyFilesUp_Click" Margin="8,0,0,0" Width="32" ToolTip="Ke folder atas" />
+            <Button Content="📶 Bagikan via WiFi" Click="MyFilesShare_Click" Margin="8,0,0,0" />
+          </StackPanel>
+          <TextBlock x:Name="MyFilesPath" Foreground="Gray" FontSize="11" />
+        </StackPanel>
         <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
           <StackPanel x:Name="MyFilesList" />
+        </ScrollViewer>
+      </Grid>
+
+      <!-- AI: chat OpenAI-compatible (kunci sendiri) + sesi tersimpan -->
+      <Grid x:Name="AiPage" Visibility="Collapsed" Margin="16">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="*" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Orientation="Horizontal">
+          <ComboBox x:Name="AiSessionBox" MinWidth="260" SelectionChanged="AiSessionBox_SelectionChanged" />
+          <Button Content="＋" Click="AiNewSession_Click" ToolTip="Sesi baru" Margin="8,0,0,0" Width="32" />
+          <Button Content="🗑" Click="AiDeleteSession_Click" ToolTip="Hapus sesi ini" Margin="8,0,0,0" Width="32" />
+          <Button Content="Pengaturan" Click="AiSettings_Click" Margin="8,0,0,0" />
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="AiMessages" />
+        </ScrollViewer>
+        <StackPanel Grid.Row="2" Orientation="Horizontal" x:Name="AiAttachmentRow" Visibility="Collapsed" Margin="0,8,0,0">
+          <TextBlock x:Name="AiAttachmentName" VerticalAlignment="Center" />
+          <Button Content="✕" Click="AiClearAttachment_Click" Margin="8,0,0,0" Width="28" />
+        </StackPanel>
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,8,0,0">
+          <Button Content="📎" Click="AiAttach_Click" ToolTip="Lampirkan foto/file" Width="32" />
+          <TextBox x:Name="AiInput" MinWidth="320" KeyDown="AiInput_KeyDown" Margin="8,0,0,0" />
+          <Button Content="Kirim" Click="AiSend_Click" Margin="8,0,0,0" Padding="16,4" />
+        </StackPanel>
+      </Grid>
+
+      <!-- Tools: pengaturan + alat + tentang -->
+      <Grid x:Name="ToolsPage" Visibility="Collapsed" Margin="16">
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel>
+            <TextBlock Text="Tools" FontSize="20" FontWeight="Bold" />
+            <TextBlock Text="Kecepatan unduhan" FontSize="16" FontWeight="Bold" Margin="0,12,0,4" />
+            <TextBlock Text="Jumlah koneksi paralel per file. File dipecah jadi segmen dan semua segmen diunduh bareng. Kalau server tidak mendukung Range, otomatis balik ke 1 koneksi." TextWrapping="Wrap" Foreground="Gray" />
+            <StackPanel x:Name="ConnectionsRow" Orientation="Horizontal" Margin="0,8,0,0" />
+            <TextBlock Text="Terabox" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+            <TextBlock Text="Terabox menolak daftar file tanpa login. Isi cookie ndus dari browser yang sudah login Terabox (sekali saja, tersimpan di perangkat)." TextWrapping="Wrap" Foreground="Gray" />
+            <TextBox x:Name="ToolsNdusBox" Margin="0,8,0,0" />
+            <TextBlock Text="Cobalt (Facebook / Instagram / Threads / X / TikTok)" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+            <TextBlock Text="Server pengambil media. Biarkan bawaan kecuali server itu mati." TextWrapping="Wrap" Foreground="Gray" />
+            <TextBox x:Name="ToolsCobaltBox" Margin="0,8,0,0" />
+            <Button Content="Simpan pengaturan" Click="ToolsSave_Click" Margin="0,12,0,0" Padding="16,4" HorizontalAlignment="Left" />
+            <TextBlock Text="Layanan yang didukung" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+            <StackPanel x:Name="PlatformNotes" />
+            <TextBlock Text="Riwayat" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+            <Button x:Name="ToolsClearHistoryBtn" Content="Hapus semua riwayat" Click="ToolsClearHistory_Click" Margin="0,8,0,0" Padding="12,4" HorizontalAlignment="Left" />
+            <TextBlock Text="Alat" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+            <StackPanel x:Name="ToolsList" />
+            <TextBlock Text="Tentang" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+            <TextBlock x:Name="ToolsAbout" TextWrapping="Wrap" Foreground="Gray" />
+          </StackPanel>
         </ScrollViewer>
       </Grid>
 
