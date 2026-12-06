@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -13,15 +14,25 @@ namespace Mdm.Windows;
 
 public partial class MainWindow : Window
 {
-    private const string HomeUrl = "https://www.google.com";
     private readonly List<BrowserTab> _tabs = new();
     private readonly ClosedTabStack _closedTabs = new();
     private BrowserTab? _activeTab;
     private readonly DownloadManager _downloads = new();
+    private readonly InterceptRuleStore _interceptRules = InterceptRuleStore.Load();
+    private readonly Queue<(string Scope, ForensicEvent Ev)> _bpQueue = new();
+    private bool _bpDialogOpen;
     private string _lastMediaJson = string.Empty;
 
     private ChromiumWebBrowser ActiveBrowser => _activeTab!.Browser;
     private BrowserBridge ActiveBridge => _activeTab!.Bridge;
+
+    /// <summary>
+    /// Folder profil CEF (cache + cookies + Extensions + WidevineCdm).
+    /// Batch F: dipakai juga ExtensionsWindow / WidevineWindow.
+    /// </summary>
+    public static readonly string CefProfileDir = System.IO.Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "MisterDownloadManager", "cef-cache");
 
     public MainWindow()
     {
@@ -31,15 +42,27 @@ public partial class MainWindow : Window
         var settings = new CefSettings
         {
             // Cache + cookies persisten di %LocalAppData%\MisterDownloadManager
-            CachePath = System.IO.Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "MisterDownloadManager", "cef-cache"),
+            CachePath = CefProfileDir,
             PersistSessionCookies = true,
         };
+        // v0.7.0 Batch C: proxy dari pengaturan (berlaku saat CEF start;
+        // ubah proxy → restart aplikasi). DNS kustom hanya tersimpan.
+        var proxyArg = MdmSettings.Load().Proxy.ProxyServerArg;
+        if (proxyArg != null) settings.CefCommandLineArgs["proxy-server"] = proxyArg;
+        // v0.7.0 Batch F: ekstensi unpacked dimuat saat start lewat flag
+        // --load-extension (CefSharp 156 tidak punya API LoadExtension).
+        var unpacked = MdmSettings.Load().UnpackedExtensionPaths
+            .Where(p => Directory.Exists(Path.Combine(p, "manifest.json"))).ToList();
+        if (unpacked.Count > 0)
+            settings.CefCommandLineArgs["load-extension"] = string.Join(",", unpacked);
         if (Cef.IsInitialized != true)
         {
             Cef.Initialize(settings);
         }
+        // v0.7.0 Batch F: pastikan file External Extensions ada untuk semua
+        // ID Web Store yang dikonfigurasi (Chromium mengunduhnya sendiri).
+        foreach (var id in MdmSettings.Load().WebStoreExtensionIds)
+            ChromeExtensions.WriteExternalExtension(CefProfileDir, id);
         // Antrean unduhan (Mdm.Core): pulihkan antrean yang belum selesai.
         var mdmSettings = MdmSettings.Load();
         _downloads.Connections = mdmSettings.Connections;
@@ -48,10 +71,12 @@ public partial class MainWindow : Window
         _downloads.JobsChanged += () =>
             Dispatcher.Invoke(() => { RefreshDownloads(); RefreshHistory(); });
         StartClipboardWatcher(mdmSettings);
-        // Tab browser pertama (paritas v1.1.20): satu tab = satu
-        // ChromiumWebBrowser + satu BrowserBridge. URL awal dimuat dari
-        // kode, bukan Address XAML.
-        NewTab(HomeUrl);
+        // v0.7.0 Batch D: breakpoint ditahan → dialog jeda (antrean,
+        // satu dialog sekali jalan; JS auto-lanjut setelah 60 dtk).
+        ForensicStore.Instance.PendingBreakpoint += (scope, ev) =>
+            Dispatcher.Invoke(() => { _bpQueue.Enqueue((scope, ev)); ShowNextBreakpoint(); });
+        // Tab browser pertama (v0.7.0): halaman awal native, bukan Google.
+        NewTab();
         RefreshDownloads();
         RefreshHistory();
         BuildToolsPage();
@@ -77,8 +102,9 @@ public partial class MainWindow : Window
 
     private void Go_Click(object sender, RoutedEventArgs e) => Navigate();
     // --- Tab browser + buka-ulang tab (paritas v1.1.20) ---
-    /// <summary>Tab baru; incognito = konteks request terpisah tanpa cache persisten (v0.6.0, port iOS).</summary>
-    private BrowserTab NewTab(string url, bool incognito = false, string? groupId = null)
+    /// <summary>Tab baru; tanpa URL = tab halaman awal (v0.7.0, port iOS showsStartPage).
+    /// incognito = konteks request terpisah tanpa cache persisten (v0.6.0, port iOS).</summary>
+    private BrowserTab NewTab(string? url = null, bool incognito = false, string? groupId = null)
     {
         ChromiumWebBrowser browser;
         if (incognito)
@@ -94,7 +120,8 @@ public partial class MainWindow : Window
             browser = new ChromiumWebBrowser();
         }
         var bridge = new BrowserBridge(browser);
-        var tab = new BrowserTab { Id = Guid.NewGuid(), Browser = browser, Bridge = bridge, IsIncognito = incognito, GroupId = groupId };
+        var tab = new BrowserTab { Id = Guid.NewGuid(), Browser = browser, Bridge = bridge, IsIncognito = incognito, GroupId = groupId, IsStartPage = url == null };
+        bridge.Scope = tab.Id.ToString();
         bridge.MediaFound += json => Dispatcher.Invoke(() =>
         {
             // Media tab latar tidak boleh menguasai tombol "Unduh video".
@@ -104,12 +131,19 @@ public partial class MainWindow : Window
         });
         bridge.ShareRequested += json =>
             Dispatcher.Invoke(() => StatusText.Text = "Share Terabox: " + json);
+        bridge.DevToolsMessage += json => DevToolsStore.Instance.RecordFromJson(tab.Id.ToString(), json);
         bridge.LogMessage += msg =>
             Dispatcher.Invoke(() => StatusText.Text = msg);
         browser.AddressChanged += (_, e) => Dispatcher.Invoke(() =>
         {
             if (_activeTab != tab) return;
-            AddressBox.Text = e.NewValue as string ?? string.Empty;
+            var addr = e.NewValue as string ?? string.Empty;
+            AddressBox.Text = addr;
+            if (addr.Length > 0 && tab.IsStartPage)
+            {
+                tab.IsStartPage = false;
+                StartPagePanel.Visibility = Visibility.Collapsed;
+            }
             ApplySiteSettings(tab);
         });
         browser.TitleChanged += (_, e) => Dispatcher.Invoke(() =>
@@ -127,8 +161,23 @@ public partial class MainWindow : Window
         {
             if (_activeTab != tab) return;
             StatusText.Text = e.IsLoading ? "Memuat…" : "Selesai";
+            // v0.7.0: halaman selesai dimuat = terapkan zoom per situs +
+            // perbaikan viewport pinch-zoom + catat riwayat browser.
+            if (!e.IsLoading && !tab.IsIncognito && !string.IsNullOrEmpty(tab.Browser.Address)
+                && tab.Browser.Address != "about:blank")
+            {
+                ApplyZoom(tab);
+                BrowserHistoryStore.Add(tab.Title, tab.Browser.Address);
+            }
+            // v0.7.0 Batch D: push aturan intercept ke halaman (juga tab
+            // incognito — intercept itu alat, bukan riwayat).
+            if (!e.IsLoading && !string.IsNullOrEmpty(tab.Browser.Address)
+                && tab.Browser.Address != "about:blank")
+            {
+                tab.Browser.GetMainFrame()?.ExecuteJavaScriptAsync(_interceptRules.BuildPushScript());
+            }
         });
-        browser.Load(url);
+        if (url != null) browser.Load(url);
         _tabs.Add(tab);
         BrowserHost.Children.Add(browser);
         browser.Visibility = Visibility.Collapsed;
@@ -140,7 +189,9 @@ public partial class MainWindow : Window
     {
         _activeTab = tab;
         foreach (var t in _tabs) t.Browser.Visibility = t == tab ? Visibility.Visible : Visibility.Collapsed;
-        AddressBox.Text = tab.Browser.Address ?? string.Empty;
+        AddressBox.Text = tab.IsStartPage ? string.Empty : (tab.Browser.Address ?? string.Empty);
+        StartPagePanel.Visibility = tab.IsStartPage ? Visibility.Visible : Visibility.Collapsed;
+        if (tab.IsStartPage) BuildStartPage();
         RefreshTabStrip();
     }
 
@@ -215,16 +266,13 @@ public partial class MainWindow : Window
         // Tab halaman awal tidak dicatat (ala iOS: tab start page tidak
         // pernah masuk tumpukan tab yang ditutup). Tab incognito juga tidak
         // dicatat (v0.6.0).
-        if (!tab.IsIncognito && tab.Browser.Address is { Length: > 0 } addr && addr != HomeUrl)
+        if (!tab.IsIncognito && !tab.IsStartPage && tab.Browser.Address is { Length: > 0 } addr)
             _closedTabs.Record(tab.Title, addr);
         if (_tabs.Count == 1)
         {
             // Tab terakhir: reset jadi halaman awal yang segar (ala iOS),
             // bukan menutup jendela.
-            tab.Browser.Load(HomeUrl);
-            tab.Title = "Tab baru";
-            RefreshTabStrip();
-            ActivateTab(tab);
+            ShowStartPage(tab);
             return;
         }
         var idx = _tabs.IndexOf(tab);
@@ -242,19 +290,76 @@ public partial class MainWindow : Window
         RefreshTabStrip();
     }
 
-    private void NewTab_Click(object sender, RoutedEventArgs e) => NewTab(HomeUrl);
+    private void NewTab_Click(object sender, RoutedEventArgs e) => NewTab();
 
-    private void NewIncognitoTab_Click(object sender, RoutedEventArgs e) => NewTab(HomeUrl, incognito: true);
+    private void NewIncognitoTab_Click(object sender, RoutedEventArgs e) => NewTab(incognito: true);
 
     private void ReopenTab_Click(object sender, RoutedEventArgs e) => ReopenClosedTab();
 
+    /// <summary>Tab yang DevTools Chromium-nya sedang terbuka (F12) — untuk toggle per tab.</summary>
+    private readonly HashSet<Guid> _devToolsOpen = new();
+
+    /// <summary>F12 ala Chrome: buka/tutup DevTools Chromium asli di jendelanya sendiri (bukan DevTools kustom MDM).</summary>
+    private void ToggleDevTools()
+    {
+        var tab = _activeTab;
+        if (tab == null) return;
+        if (_devToolsOpen.Contains(tab.Id))
+        {
+            tab.Browser.CloseDevTools();
+            _devToolsOpen.Remove(tab.Id);
+        }
+        else
+        {
+            tab.Browser.ShowDevTools();
+            _devToolsOpen.Add(tab.Id);
+        }
+        // Catatan: kalau jendela DevTools ditutup pakai tombol X-nya sendiri,
+        // set ini ketinggalan satu langkah — F12 berikutnya menutup (no-op)
+        // lalu F12 setelahnya membuka lagi.
+    }
+
+    /// <summary>v0.7.0 Batch D: tampilkan dialog breakpoint berikutnya
+    /// (satu sekali jalan). Resolve dieval di tab asal request.</summary>
+    private void ShowNextBreakpoint()
+    {
+        if (_bpDialogOpen || _bpQueue.Count == 0) return;
+        var (scope, ev) = _bpQueue.Dequeue();
+        var bpId = ev.Detail["bpId"]?.GetValue<string>() ?? "";
+        var tab = _tabs.FirstOrDefault(t => t.Id.ToString() == scope);
+        if (tab == null || bpId.Length == 0)
+        {
+            // Tab sudah ditutup — JS auto-lanjut sendiri setelah 60 dtk.
+            ShowNextBreakpoint();
+            return;
+        }
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (ev.Detail["reqHeaders"] is JsonObject reqH)
+        {
+            foreach (var kv in reqH) headers[kv.Key] = kv.Value?.GetValue<string>() ?? "";
+        }
+        var body = ev.Detail["reqBody"]?.GetValue<string>() ?? "";
+        _bpDialogOpen = true;
+        var dialog = new BreakpointDialog(ev.Detail["message"]?.GetValue<string>() ?? "Breakpoint",
+            ev.Method, ev.Url, headers, body,
+            (action, newUrl, newHeaders, newBody) =>
+                tab.Browser.GetMainFrame()?.ExecuteJavaScriptAsync(
+                    InterceptRuleStore.BuildResolveScript(bpId, action, newUrl, newHeaders, newBody)));
+        dialog.Owner = this;
+        dialog.Closed += (_, _) => { _bpDialogOpen = false; ShowNextBreakpoint(); };
+        dialog.ShowDialog();
+    }
+
     protected override void OnKeyDown(KeyEventArgs e)
     {
-        if (Keyboard.Modifiers == ModifierKeys.Control)
+        if (e.Key == Key.F12) { ToggleDevTools(); e.Handled = true; }
+        else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && (e.Key == Key.I || e.Key == Key.C)) { ToggleDevTools(); e.Handled = true; }
+        else if (Keyboard.Modifiers == ModifierKeys.Control)
         {
-            if (e.Key == Key.T) { NewTab(HomeUrl); e.Handled = true; }
+            if (e.Key == Key.T) { NewTab(); e.Handled = true; }
             else if (e.Key == Key.W && _activeTab != null) { CloseTab(_activeTab); e.Handled = true; }
             else if (e.Key == Key.F) { ShowFindBar(); e.Handled = true; }
+            else if (e.Key == Key.P) { Print_Click(this, new RoutedEventArgs()); e.Handled = true; }
         }
         else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.T)
         {
@@ -262,7 +367,7 @@ public partial class MainWindow : Window
         }
         else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.N)
         {
-            NewTab(HomeUrl, incognito: true); e.Handled = true;
+            NewTab(incognito: true); e.Handled = true;
         }
         base.OnKeyDown(e);
     }
@@ -278,14 +383,87 @@ public partial class MainWindow : Window
 
     private void Navigate()
     {
-        var url = AddressBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(url)) return;
-        if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-            && !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        var text = AddressBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(text)) return;
+        var url = SearchEngine.ResolveAddressInput(text, MdmSettings.Load().SearchEngine);
+        if (url == null) return;
+        if (_activeTab != null)
         {
-            url = "https://" + url;
+            _activeTab.IsStartPage = false;
+            StartPagePanel.Visibility = Visibility.Collapsed;
         }
         ActiveBrowser.Load(url);
+    }
+
+    // --- Halaman awal / bookmark / daftar bacaan / cetak (v0.7.0) ---
+    private void Home_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activeTab != null) ShowStartPage(_activeTab);
+    }
+
+    /// <summary>Ubah tab jadi tab halaman awal (ala iOS): hentikan muatan, tampilkan panel.</summary>
+    private void ShowStartPage(BrowserTab tab)
+    {
+        tab.IsStartPage = true;
+        tab.Title = "Tab baru";
+        try { tab.Browser.Stop(); } catch { }
+        AddressBox.Text = string.Empty;
+        StartPagePanel.Visibility = Visibility.Visible;
+        BuildStartPage();
+        RefreshTabStrip();
+        ActivateTab(tab);
+    }
+
+    private void Bookmark_Click(object sender, RoutedEventArgs e)
+    {
+        var url = _activeTab?.Browser.Address;
+        if (string.IsNullOrWhiteSpace(url) || _activeTab?.IsStartPage == true)
+        {
+            StatusText.Text = "Buka dulu halaman web untuk disimpan ke favorit.";
+            return;
+        }
+        var settings = MdmSettings.Load();
+        if (settings.Bookmarks.Any(b => b.Url == url))
+        {
+            StatusText.Text = "Sudah ada di favorit.";
+            return;
+        }
+        settings.Bookmarks.Add(new Bookmark(Guid.NewGuid().ToString(), _activeTab!.Title, url));
+        settings.Save();
+        StatusText.Text = "Ditambahkan ke favorit.";
+    }
+
+    private void Print_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activeTab == null || _activeTab.IsStartPage || string.IsNullOrEmpty(_activeTab.Browser.Address))
+        {
+            StatusText.Text = "Buka dulu halaman web untuk mencetak.";
+            return;
+        }
+        try
+        {
+            ActiveBrowser.Print();
+            StatusText.Text = "Dialog cetak dibuka.";
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = "Cetak gagal: " + ex.Message;
+        }
+    }
+
+    /// <summary>Terapkan zoom per situs + perbaikan viewport pinch-zoom (v0.7.0, port iOS applyZoom).</summary>
+    private void ApplyZoom(BrowserTab tab)
+    {
+        try
+        {
+            var host = SiteSettingsStore.HostOf(tab.Browser.Address);
+            if (string.IsNullOrWhiteSpace(host)) return;
+            var scale = SiteZoom.ZoomScaleFor(host, MdmSettings.Load().SiteZoom);
+            // CefSharp 156: ExecuteJavaScriptAsync ada di IFrame, bukan di browser langsung.
+            tab.Browser.GetMainFrame()?.ExecuteJavaScriptAsync(SiteZoom.ApplyZoomScript(scale));
+            tab.Browser.GetMainFrame()?.ExecuteJavaScriptAsync(SiteZoom.PinchZoomScript);
+        }
+        catch { }
     }
 
     private void DownloadVideo_Click(object sender, RoutedEventArgs e)
@@ -1352,63 +1530,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Alat mode agen (v0.6.0): hanya baca + antre/jeda/lanjut unduhan.</summary>
-    private List<AiTool> BuildAiTools()
-    {
-        return new List<AiTool>
-        {
-            new("page_info", "Info halaman browser saat ini (URL + judul).", _ =>
-                Task.FromResult("Halaman saat ini: " + (_activeTab?.Browser.Address ?? "(tidak ada)") + " — " + (_activeTab?.Title ?? ""))),
-            new("list_downloads", "Daftar unduhan (judul + status). Argumen: filter (opsional: active/queued/completed/failed).", args =>
-            {
-                var filter = args.TryGetValue("filter", out var f) ? f : "";
-                var jobs = _downloads.Jobs.Where(j => filter switch
-                {
-                    "active" => j.Status == DownloadStatus.Downloading,
-                    "queued" => j.Status == DownloadStatus.Queued,
-                    "completed" => j.Status == DownloadStatus.Completed,
-                    "failed" => j.Status == DownloadStatus.Failed,
-                    _ => true,
-                }).ToList();
-                return Task.FromResult(jobs.Count == 0
-                    ? "Tidak ada unduhan."
-                    : string.Join("\n", jobs.Select(j => $"{j.Title} — {j.Status} ({(int)(j.Progress * 100)}%)")));
-            }),
-            new("pause_download", "Jeda unduhan yang judulnya mengandung teks argumen 'title'.", args =>
-            {
-                var q = args.TryGetValue("title", out var t) ? t : "";
-                var job = _downloads.Jobs.FirstOrDefault(j => j.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
-                if (job == null) return Task.FromResult($"Tidak ada unduhan dengan judul mengandung '{q}'.");
-                _downloads.Pause(job);
-                return Task.FromResult("Dijeda: " + job.Title);
-            }),
-            new("resume_download", "Lanjutkan unduhan yang judulnya mengandung teks argumen 'title'.", args =>
-            {
-                var q = args.TryGetValue("title", out var t) ? t : "";
-                var job = _downloads.Jobs.FirstOrDefault(j => j.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
-                if (job == null) return Task.FromResult($"Tidak ada unduhan dengan judul mengandung '{q}'.");
-                _downloads.Resume(job);
-                return Task.FromResult("Dilanjutkan: " + job.Title);
-            }),
-            new("enqueue_link", "Antre unduhan dari link (argumen 'url'): resolve lalu antre kandidat pertama.", async args =>
-            {
-                var url = args.TryGetValue("url", out var u) ? u : "";
-                if (string.IsNullOrWhiteSpace(url)) return "Argumen 'url' kosong.";
-                try
-                {
-                    var settings = MdmSettings.Load();
-                    var result = await LinkResolver.ResolveLinkAsync(url, settings.TeraboxNdus, settings.CobaltInstance);
-                    var c = result.Candidates.FirstOrDefault();
-                    if (c == null) return "Tidak ada media yang bisa diunduh dari link itu.";
-                    var job = _downloads.Enqueue(c.Title, c.Url, c.Ext, c.Size, LinkResolver.PlatformLabel(result.Platform), c.Quality);
-                    return $"Diantre: {job.Title} ({LinkResolver.PlatformLabel(result.Platform)})";
-                }
-                catch (Exception ex)
-                {
-                    return "Gagal resolve link: " + ex.Message;
-                }
-            }),
-        };
-    }
+    /// <summary>Alat mode agen (v0.7.0 Batch B): 26 alat, port iOS AgentTool.all.</summary>
+    private List<AiTool> BuildAiTools() => AiToolsFactory.Build(new WindowsAiToolContext(this)).ToList();
 
     /// <summary>Konfirmasi per panggilan alat (v0.6.0): MessageBox Ya/Tidak di UI thread.</summary>
     private Task<bool> ConfirmAiToolCallAsync(AiToolCall call)
@@ -1652,7 +1775,7 @@ public partial class MainWindow : Window
         ("Short link", "bit.ly, ouo.io, linkvertise, dan pemendek lain di-follow sampai ke link final sebelum diunduh."),
     };
 
-    /// <summary>Satu kartu workspace. Hanya tujuan yang BENAR-BENAR ada yang ditampilkan (aturan iOS: tanpa placeholder) — Musik (slice 4 parkir), Tambah Torrent (tidak ada UI tambah torrent), Remote Control, API Tester, DevTools, dan Proxy &amp; DNS tidak ada di sini.</summary>
+    /// <summary>Satu kartu workspace. Hanya tujuan yang BENAR-BENAR ada yang ditampilkan (aturan iOS: tanpa placeholder) — Musik (slice 4 parkir) dan Tambah Torrent (tidak ada UI tambah torrent) tidak ada di sini.</summary>
     private sealed record ToolCard(string Icon, string Title, string Subtitle, string Category, string? Pill, Action OnClick);
 
     private readonly Dictionary<DebridService, TextBox> _debridKeyBoxes = new();
@@ -1675,6 +1798,41 @@ public partial class MainWindow : Window
                 win.Owner = this;
                 win.ShowDialog();
             }),
+            new("🧪", "API Tester", "Kirim request HTTP, simpan + lihat respons.", "Developer", null, () =>
+            {
+                var win = new ApiTesterWindow();
+                win.Owner = this;
+                win.ShowDialog();
+            }),
+            new("🛠️", "DevTools", "Console + REPL, inspect elemen, network, storage.", "Developer", null, () =>
+            {
+                var win = new DevToolsWindow(() => _activeTab);
+                win.Owner = this;
+                win.Show();
+            }),
+            new("💾", "Backup & Restore", "Satu file .tgz terenkripsi passphrase berisi semua data app.", "Data", null, () =>
+            {
+                var tabs = _tabs
+                    .Where(t => !t.IsStartPage && !t.IsIncognito && !string.IsNullOrEmpty(t.Browser.Address) && t.Browser.Address != "about:blank")
+                    .Select(t => new BackupTab(t.Id.ToString(), t.Title, t.Browser.Address, t.GroupId))
+                    .ToList();
+                var win = new BackupRestoreWindow(tabs, restoredTabs =>
+                {
+                    foreach (var t in restoredTabs) NewTab(t.Url, groupId: t.GroupId);
+                });
+                win.Owner = this;
+                win.ShowDialog();
+            }),
+            new("🚧", "Intercept", "Aturan intercept + breakpoint request fetch/XHR.", "Developer", null, () =>
+            {
+                var win = new InterceptRulesWindow(_interceptRules, () =>
+                {
+                    var tab = _activeTab;
+                    if (tab != null) tab.Browser.GetMainFrame()?.ExecuteJavaScriptAsync(_interceptRules.BuildPushScript());
+                });
+                win.Owner = this;
+                win.ShowDialog();
+            }),
             new("🛡️", "AdBlock & Ekstensi", "Saklar script + impor .js.", "Privasi", null, () =>
             {
                 var win = new UserscriptsWindow();
@@ -1690,7 +1848,32 @@ public partial class MainWindow : Window
             }),
             new("📶", "Berbagi Berkas", "Server file LAN + kode QR untuk perangkat lain.", "Jaringan", null, () =>
             {
-                var win = new FileSharingWindow();
+                var win = new FileSharingWindow(new DownloadManagerRemoteControl(_downloads));
+                win.Owner = this;
+                win.ShowDialog();
+            }),
+            new("🎛️", "Remote Control", "Tambah / jeda / lanjut unduhan dari perangkat lain di WiFi yang sama.", "Jaringan", null, () =>
+            {
+                var win = new FileSharingWindow(new DownloadManagerRemoteControl(_downloads));
+                win.Owner = this;
+                win.ShowDialog();
+            }),
+            new("🧩", "Ekstensi Chrome", "Pasang ekstensi dari Chrome Web Store + Load Unpacked.", "Browser", null, () =>
+            {
+                var win = new ExtensionsWindow(CefProfileDir, () =>
+                    _activeTab?.Browser.GetBrowser().GetHost().RequestContext);
+                win.Owner = this;
+                win.ShowDialog();
+            }),
+            new("🎬", "Widevine (DRM)", "Status CDM + pasang untuk video ber-DRM (Spotify, dll.).", "Browser", null, () =>
+            {
+                var win = new WidevineWindow(CefProfileDir, url => NewTab(url));
+                win.Owner = this;
+                win.ShowDialog();
+            }),
+            new("🌐", "Proxy & DNS", "Proxy HTTP/SOCKS5 + DNS kustom (tersimpan).", "Jaringan", null, () =>
+            {
+                var win = new ProxyWindow();
                 win.Owner = this;
                 win.ShowDialog();
             }),
@@ -1741,7 +1924,7 @@ public partial class MainWindow : Window
             _debridKeyBoxes[svc] = box;
             DebridKeysBox.Children.Add(box);
         }
-        ToolsAbout.Text = "Mister Download Manager v0.6.0 — port native (Windows WPF, Linux GTK, Android Kotlin) dari MDM iOS (Swift/SwiftUI).\n\nYang sudah ada: browser + downloader (YouTube, MEGA, Terabox, sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan + AI + kata sandi + QR + forensik + berbagi file WiFi.\n\nYang belum di-port: pemutar media / musik (slice 4, ditunda atas arahan Ruslim).";
+        ToolsAbout.Text = "Mister Download Manager v0.7.0 — port native (Windows WPF, Linux GTK, Android Kotlin) dari MDM iOS (Swift/SwiftUI).\n\nYang sudah ada: browser + downloader (YouTube, MEGA, Terabox, sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan + AI + kata sandi + QR + forensik + berbagi file WiFi.\n\nYang belum di-port: pemutar media / musik (slice 4, ditunda atas arahan Ruslim).";
         RefreshToolsCards();
         RefreshToolsPage();
     }
@@ -1824,6 +2007,21 @@ public partial class MainWindow : Window
         var count = HistoryStore.Load().Count;
         ToolsClearHistoryBtn.Content = "Hapus semua riwayat (" + count + ")";
         ToolsClearHistoryBtn.IsEnabled = count > 0;
+        // v0.7.0: mesin pencari + seksi halaman awal.
+        ToolsSearchEngineBox.SelectedIndex = Math.Max(0, Array.IndexOf(SearchEngine.All, s.SearchEngine));
+        StartPageSectionsBox.Children.Clear();
+        foreach (var section in s.StartPageSections)
+        {
+            var title = StartPageSections.Titles.TryGetValue(section.Id, out var t) ? t : section.Id;
+            var check = new CheckBox { Content = title, IsChecked = section.Visible, Margin = new Thickness(0, 0, 0, 4) };
+            var id = section.Id;
+            check.Checked += (_, _) => SetStartPageSectionVisible(id, true);
+            check.Unchecked += (_, _) => SetStartPageSectionVisible(id, false);
+            StartPageSectionsBox.Children.Add(check);
+        }
+        var bhCount = BrowserHistoryStore.Load().Count;
+        ToolsClearBrowserHistoryBtn.Content = "Hapus riwayat browser (" + bhCount + ")";
+        ToolsClearBrowserHistoryBtn.IsEnabled = bhCount > 0;
         foreach (var child in ConnectionsRow.Children)
         {
             if (child is Button b && int.TryParse(b.Content.ToString(), out var n))
@@ -1833,15 +2031,35 @@ public partial class MainWindow : Window
         }
     }
 
+    private void SetStartPageSectionVisible(string id, bool visible)
+    {
+        var s = MdmSettings.Load();
+        var idx = s.StartPageSections.FindIndex(x => x.Id == id);
+        if (idx < 0) return;
+        s.StartPageSections[idx] = s.StartPageSections[idx] with { Visible = visible };
+        s.Save();
+        if (_activeTab?.IsStartPage == true) BuildStartPage();
+    }
+
     private void ToolsSave_Click(object sender, RoutedEventArgs e)
     {
         var s = MdmSettings.Load();
         s.TeraboxNdus = string.IsNullOrWhiteSpace(ToolsNdusBox.Text) ? null : ToolsNdusBox.Text.Trim();
         s.CobaltInstance = string.IsNullOrWhiteSpace(ToolsCobaltBox.Text) ? "api.cobalt.tools" : ToolsCobaltBox.Text.Trim();
         foreach (var (svc, box) in _debridKeyBoxes) s.SetDebridKey(svc, box.Text);
+        if (ToolsSearchEngineBox.SelectedItem is ComboBoxItem engineItem)
+            s.SearchEngine = engineItem.Content?.ToString() ?? "Google";
         s.Save();
         RefreshToolsCards();
         StatusText.Text = "Pengaturan disimpan.";
+    }
+
+    private void ToolsClearBrowserHistory_Click(object sender, RoutedEventArgs e)
+    {
+        BrowserHistoryStore.Clear();
+        RefreshToolsPage();
+        if (_activeTab?.IsStartPage == true) BuildStartPage();
+        StatusText.Text = "Riwayat browser dihapus.";
     }
 
     private void ToolsClearHistory_Click(object sender, RoutedEventArgs e)

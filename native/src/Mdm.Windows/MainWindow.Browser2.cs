@@ -150,7 +150,7 @@ public partial class MainWindow : Window
         win.Show();
     }
 
-    // --- Terjemah halaman ---
+    // --- Terjemah halaman in-place (Batch F v0.7.0, port iOS v1.2.0) ---
 
     private void Translate_Click(object sender, RoutedEventArgs e)
     {
@@ -160,9 +160,59 @@ public partial class MainWindow : Window
             StatusText.Text = "Buka dulu halaman web untuk diterjemahkan.";
             return;
         }
-        var lang = MdmSettings.Load().TranslateTargetLang;
-        NewTab(TranslateHelper.BuildUrl(url, lang));
-        StatusText.Text = "Membuka terjemahan halaman…";
+        var win = new TranslateWindow(TranslateActiveTabAsync, RestoreActiveTabAsync,
+            MdmSettings.Load().TranslateTargetLang);
+        win.Owner = this;
+        win.ShowDialog();
+    }
+
+    /// <summary>Terjemahkan tab aktif in-place; kembalikan pesan status untuk dialog.</summary>
+    private async Task<string> TranslateActiveTabAsync(string target)
+    {
+        var tab = _activeTab;
+        if (tab == null) return "Tidak ada tab aktif.";
+        try
+        {
+            var resp = await tab.Browser.GetMainFrame()
+                .EvaluateScriptAsync("JSON.stringify(" + PageTranslate.CollectScript + ")");
+            if (!resp.Success) return "Evaluasi gagal: " + (resp.Message ?? "");
+            var json = resp.Result?.ToString() ?? "";
+            if (string.IsNullOrEmpty(json) || json == "[]")
+                return "Tidak ada teks yang bisa diterjemahkan di halaman ini.";
+            var translated = await PageTranslate.TranslateCollectedAsync(json, target);
+            var apply = await tab.Browser.GetMainFrame()
+                .EvaluateScriptAsync(PageTranslate.ApplyScript(translated));
+            if (!apply.Success) return "Gagal menulis terjemahan: " + (apply.Message ?? "");
+            var n = 0;
+            if (apply.Result != null && !int.TryParse(apply.Result.ToString(), out n)
+                && double.TryParse(apply.Result.ToString(), out var d))
+                n = (int)d;
+            if (n <= 0) return "Halaman berubah saat menerjemahkan, coba lagi.";
+            var lang = PageTranslate.Languages.FirstOrDefault(l => l.Code == target);
+            var s = MdmSettings.Load();
+            s.TranslateTargetLang = target;
+            s.Save();
+            return $"Diterjemahkan ke {lang?.Name ?? target} ({n} teks).";
+        }
+        catch (PageTranslate.TranslateException ex) { return ex.Message; }
+        catch (Exception ex) { return "Gagal: " + ex.Message; }
+    }
+
+    /// <summary>Kembalikan teks asli tab aktif (tanpa reload).</summary>
+    private async Task<string> RestoreActiveTabAsync()
+    {
+        var tab = _activeTab;
+        if (tab == null) return "Tidak ada tab aktif.";
+        try
+        {
+            var resp = await tab.Browser.GetMainFrame()
+                .EvaluateScriptAsync(PageTranslate.RestoreScript);
+            var ok = resp.Success && resp.Result != null
+                && bool.TryParse(resp.Result.ToString(), out var b) && b;
+            return ok ? "Teks asli ditampilkan kembali."
+                : "Halaman berubah saat menerjemahkan, coba lagi.";
+        }
+        catch (Exception ex) { return "Gagal: " + ex.Message; }
     }
 
     // --- Pengaturan per situs ---
@@ -182,12 +232,42 @@ public partial class MainWindow : Window
         {
             Title = "Pengaturan situs — " + host,
             Width = 420,
-            Height = 360,
+            Height = 440,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Owner = this,
             Content = new StackPanel { Margin = new Thickness(16) },
         };
         var panel = (StackPanel)win.Content;
+        panel.Children.Add(new TextBlock { Text = "Zoom halaman:" });
+        var zoomRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 12) };
+        var zoomLabel = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Width = 60 };
+        var zoomOutBtn = new Button { Content = "−", Width = 36 };
+        var zoomInBtn = new Button { Content = "+", Width = 36, Margin = new Thickness(8, 0, 0, 0) };
+        var zoomResetBtn = new Button { Content = "Reset 100%", Margin = new Thickness(8, 0, 0, 0) };
+        void RefreshZoomLabel()
+        {
+            var scale = SiteZoom.ZoomScaleFor(host, MdmSettings.Load().SiteZoom);
+            zoomLabel.Text = $"{scale * 100:0}%";
+        }
+        void SetZoom(double scale)
+        {
+            var s = MdmSettings.Load();
+            if (scale == 1.0) s.SiteZoom.Remove(SiteZoom.CleanHost(host));
+            else s.SiteZoom[SiteZoom.CleanHost(host)] = scale;
+            s.Save();
+            RefreshZoomLabel();
+            // Zoom diterapkan langsung tanpa muat ulang (ala iOS skipNextReload).
+            if (_activeTab != null) ApplyZoom(_activeTab);
+        }
+        zoomOutBtn.Click += (_, _) => SetZoom(SiteZoom.Adjust(SiteZoom.ZoomScaleFor(host, MdmSettings.Load().SiteZoom), -SiteZoom.Step));
+        zoomInBtn.Click += (_, _) => SetZoom(SiteZoom.Adjust(SiteZoom.ZoomScaleFor(host, MdmSettings.Load().SiteZoom), SiteZoom.Step));
+        zoomResetBtn.Click += (_, _) => SetZoom(1.0);
+        zoomRow.Children.Add(zoomLabel);
+        zoomRow.Children.Add(zoomOutBtn);
+        zoomRow.Children.Add(zoomInBtn);
+        zoomRow.Children.Add(zoomResetBtn);
+        panel.Children.Add(zoomRow);
+        RefreshZoomLabel();
         panel.Children.Add(new TextBlock { Text = "User-Agent:" });
         var uaBox = new ComboBox { Margin = new Thickness(0, 4, 0, 4) };
         uaBox.Items.Add("Bawaan browser");

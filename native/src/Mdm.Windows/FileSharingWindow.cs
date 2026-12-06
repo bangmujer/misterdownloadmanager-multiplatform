@@ -14,13 +14,14 @@ namespace Mdm.Windows;
 /// </summary>
 public sealed class FileSharingWindow : Window
 {
-    private readonly FileSharingServer _server = new(DownloadPaths.DownloadFolder);
+    private readonly FileSharingServer _server;
     private readonly Image _qrImage = new() { Width = 240, Height = 240, Margin = new Thickness(0, 12, 0, 0) };
     private readonly TextBlock _status = new() { Margin = new Thickness(0, 12, 0, 0), TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center };
     private readonly TextBox _urlBox = new() { IsReadOnly = true, Margin = new Thickness(0, 12, 0, 0), TextAlignment = TextAlignment.Center, FontFamily = new System.Windows.Media.FontFamily("Consolas") };
 
-    public FileSharingWindow()
+    public FileSharingWindow(IRemoteControl? remote = null)
     {
+        _server = new FileSharingServer(DownloadPaths.DownloadFolder, remote);
         Title = "Bagikan via WiFi";
         Width = 520;
         Height = 600;

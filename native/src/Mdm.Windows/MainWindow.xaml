@@ -17,7 +17,7 @@
       <StackPanel Margin="8">
         <TextBlock Text="Mister Download Manager" FontWeight="Bold"
                    FontSize="14" Margin="8,8,8,4" TextWrapping="Wrap" />
-        <TextBlock Text="v0.6.0 — native WPF" Foreground="Gray"
+        <TextBlock Text="v0.7.0 — native WPF" Foreground="Gray"
                    FontSize="11" Margin="8,0,8,12" />
         <ListBox x:Name="NavList" SelectionChanged="NavList_SelectionChanged"
                  BorderThickness="0" Background="Transparent">
@@ -52,9 +52,12 @@
           <Button Content="←" Click="Back_Click" Width="32" />
           <Button Content="→" Click="Forward_Click" Width="32" />
           <Button Content="⟳" Click="Reload_Click" Width="32" />
-          <TextBox x:Name="AddressBox" MinWidth="320" KeyDown="AddressBox_KeyDown"
-                   Text="https://www.google.com" />
+          <Button Content="⌂" Click="Home_Click" Width="32" ToolTip="Halaman awal" />
+          <TextBox x:Name="AddressBox" MinWidth="320" KeyDown="AddressBox_KeyDown" />
           <Button Content="Buka" Click="Go_Click" />
+          <Button Content="☆" Click="Bookmark_Click" Width="32" ToolTip="Simpan halaman ini ke favorit" />
+          <Button Content="📖" Click="ReadingList_Click" Width="32" ToolTip="Daftar bacaan" />
+          <Button Content="🖨" Click="Print_Click" Width="32" ToolTip="Cetak halaman ini (Ctrl+P)" />
           <Button Content="Unduh video" Click="DownloadVideo_Click" />
           <Button Content="🔑 Isi kata sandi" Click="Autofill_Click" ToolTip="Isi kata sandi tersimpan untuk situs ini" />
           <Button Content="🔍 Forensik" Click="Forensics_Click" ToolTip="Forensik halaman ini" />
@@ -72,6 +75,10 @@
           <Button Content="✕" Click="FindClose_Click" Width="32" ToolTip="Tutup (Esc)" />
         </StackPanel>
         <Grid x:Name="BrowserHost" Grid.Row="3" />
+        <!-- v0.7.0: halaman awal native (ala iOS StartPageView) — tampil saat tab baru/belum ada URL -->
+        <ScrollViewer x:Name="StartPagePanel" Grid.Row="3" VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="StartPageContent" Margin="16" />
+        </ScrollViewer>
         <StatusBar Grid.Row="4">
           <StatusBarItem>
             <TextBlock x:Name="StatusText" Text="Chromium siap" />
@@ -260,6 +267,19 @@
               <TextBlock Text="Kunci API layanan debrid (dipakai LinkResolver untuk link premium). Kosongkan untuk menghapus." TextWrapping="Wrap" Foreground="Gray" />
               <StackPanel x:Name="DebridKeysBox" Margin="0,8,0,0" />
               <Button Content="Simpan pengaturan" Click="ToolsSave_Click" Margin="0,12,0,0" Padding="16,4" HorizontalAlignment="Left" />
+              <TextBlock Text="Browser" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+              <TextBlock Text="Mesin pencari halaman awal" TextWrapping="Wrap" Foreground="Gray" />
+              <ComboBox x:Name="ToolsSearchEngineBox" Margin="0,8,0,0" Width="200" HorizontalAlignment="Left">
+                <ComboBoxItem Content="Google" IsSelected="True" />
+                <ComboBoxItem Content="DuckDuckGo" />
+                <ComboBoxItem Content="Bing" />
+                <ComboBoxItem Content="Yahoo" />
+                <ComboBoxItem Content="Ecosia" />
+                <ComboBoxItem Content="Brave" />
+              </ComboBox>
+              <TextBlock Text="Seksi halaman awal" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+              <StackPanel x:Name="StartPageSectionsBox" Margin="0,8,0,0" />
+              <Button x:Name="ToolsClearBrowserHistoryBtn" Content="Hapus riwayat browser" Click="ToolsClearBrowserHistory_Click" Margin="0,12,0,0" Padding="12,4" HorizontalAlignment="Left" />
               <TextBlock Text="Layanan yang didukung" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
               <StackPanel x:Name="PlatformNotes" />
               <TextBlock Text="Riwayat" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />

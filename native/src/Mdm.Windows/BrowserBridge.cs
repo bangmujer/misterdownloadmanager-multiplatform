@@ -36,18 +36,24 @@ public sealed class BrowserBridge
     /// JSON info share untuk di-prefill ke tab Unduh (slice 2).</summary>
     public event Action<string>? ShareRequested;
 
+    /// <summary>Pesan DevTools dari halaman (MdmDevTools): JSON {kind: ...}.</summary>
+    public event Action<string>? DevToolsMessage;
+
     public BrowserBridge(ChromiumWebBrowser browser)
     {
         _browser = browser;
         var log = new MdmChannel();
         var media = new MdmChannel();
         var share = new MdmChannel();
+        var devTools = new MdmChannel();
         log.Message += OnLogMessage;
         media.Message += m => MediaFound?.Invoke(m);
         share.Message += m => ShareRequested?.Invoke(m);
+        devTools.Message += m => DevToolsMessage?.Invoke(m);
         browser.JavascriptObjectRepository.Register("MdmLog", log);
         browser.JavascriptObjectRepository.Register("MdmMedia", media);
         browser.JavascriptObjectRepository.Register("MdmShare", share);
+        browser.JavascriptObjectRepository.Register("MdmDevTools", devTools);
         browser.FrameLoadEnd += OnFrameLoadEnd;
         browser.AddressChanged += (_, _) =>
         {
@@ -55,9 +61,12 @@ public sealed class BrowserBridge
         };
     }
 
+    /// <summary>Scope tab pemilik bridge (id tab) — diteruskan ke ForensicStore supaya breakpoint tahu tab asalnya.</summary>
+    public string Scope { get; set; } = "";
+
     private void OnLogMessage(string message)
     {
-        if (ForensicStore.Instance.RecordFromJson(message))
+        if (ForensicStore.Instance.RecordFromJson(message, Scope))
         {
             MdmDebug.Log("forensic recorded");
             return;
