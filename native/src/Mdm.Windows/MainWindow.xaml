@@ -17,7 +17,7 @@
       <StackPanel Margin="8">
         <TextBlock Text="Mister Download Manager" FontWeight="Bold"
                    FontSize="14" Margin="8,8,8,4" TextWrapping="Wrap" />
-        <TextBlock Text="v0.4.0 — native WPF" Foreground="Gray"
+        <TextBlock Text="v0.5.0 — native WPF" Foreground="Gray"
                    FontSize="11" Margin="8,0,8,12" />
         <ListBox x:Name="NavList" SelectionChanged="NavList_SelectionChanged"
                  BorderThickness="0" Background="Transparent">
@@ -37,10 +37,16 @@
       <Grid x:Name="BrowserPage">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
           <RowDefinition Height="*" />
           <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
-        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="8,8,8,4">
+        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="8,8,8,0">
+          <StackPanel x:Name="TabStrip" Orientation="Horizontal" />
+          <Button Content="+" Click="NewTab_Click" Width="32" ToolTip="Tab baru (Ctrl+T)" />
+          <Button x:Name="ReopenTabButton" Content="↩" Click="ReopenTab_Click" Width="32" ToolTip="Buka tab yang ditutup (Ctrl+Shift+T)" />
+        </StackPanel>
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="8,8,8,4">
           <Button Content="←" Click="Back_Click" Width="32" />
           <Button Content="→" Click="Forward_Click" Width="32" />
           <Button Content="⟳" Click="Reload_Click" Width="32" />
@@ -51,17 +57,19 @@
           <Button Content="🔑 Isi kata sandi" Click="Autofill_Click" ToolTip="Isi kata sandi tersimpan untuk situs ini" />
           <Button Content="🔍 Forensik" Click="Forensics_Click" ToolTip="Forensik halaman ini" />
         </StackPanel>
-        <wpf:ChromiumWebBrowser x:Name="Browser" Grid.Row="1" />
-        <StatusBar Grid.Row="2">
+        <Grid x:Name="BrowserHost" Grid.Row="2" />
+        <StatusBar Grid.Row="3">
           <StatusBarItem>
             <TextBlock x:Name="StatusText" Text="Chromium siap" />
           </StatusBarItem>
         </StatusBar>
       </Grid>
 
-      <!-- Unduh: antrean + progres (Mdm.Core DownloadManager) -->
+      <!-- Unduh: tabel + detail (paritas v1.1.20 MacDownloadsView) -->
       <Grid x:Name="DownloadsPage" Visibility="Collapsed" Margin="16">
         <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="Auto" />
           <RowDefinition Height="Auto" />
           <RowDefinition Height="Auto" />
           <RowDefinition Height="Auto" />
@@ -70,6 +78,8 @@
         <StackPanel Grid.Row="0" Orientation="Horizontal">
           <TextBlock Text="Unduh" FontSize="20" FontWeight="Bold" />
           <Button Content="Bersihkan selesai" Click="ClearCompleted_Click" Margin="16,0,0,0" />
+          <Button Content="Jeda Semua" Click="PauseAll_Click" Margin="8,0,0,0" />
+          <Button Content="Lanjutkan Semua" Click="ResumeAll_Click" Margin="8,0,0,0" />
           <TextBlock x:Name="DownloadsSummary" Margin="16,6,0,0" Foreground="Gray" />
         </StackPanel>
         <!-- Tempel Link (slice 3): paste link apa pun → resolve → pilih kandidat → antre. -->
@@ -80,9 +90,38 @@
           <Button Content="Pengaturan" Click="Settings_Click" Margin="8,0,0,0" Padding="12,4" />
         </StackPanel>
         <TextBlock x:Name="ResolveStatus" Grid.Row="2" Margin="0,6,0,0" Foreground="Gray" />
-        <ScrollViewer Grid.Row="3" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto">
-          <StackPanel x:Name="DownloadsList" />
-        </ScrollViewer>
+        <StackPanel x:Name="CandidatesList" Grid.Row="3" />
+        <!-- Filter + cari + sortir (paritas v1.1.20) -->
+        <StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,12,0,0">
+          <ComboBox x:Name="DlFilterBox" Width="130" SelectionChanged="DlFilter_Changed">
+            <ComboBoxItem Content="Semua" IsSelected="True" />
+            <ComboBoxItem Content="Aktif" />
+            <ComboBoxItem Content="Antre" />
+            <ComboBoxItem Content="Jeda" />
+            <ComboBoxItem Content="Selesai" />
+            <ComboBoxItem Content="Gagal" />
+          </ComboBox>
+          <TextBox x:Name="DlSearchBox" Width="240" Margin="8,0,0,0" VerticalContentAlignment="Center"
+                   TextChanged="DlSearch_TextChanged" ToolTip="Cari unduhan…" />
+          <ComboBox x:Name="DlSortBox" Width="130" Margin="8,0,0,0" SelectionChanged="DlSort_Changed">
+            <ComboBoxItem Content="Terbaru" IsSelected="True" />
+            <ComboBoxItem Content="Terlama" />
+            <ComboBoxItem Content="Nama A–Z" />
+            <ComboBoxItem Content="Terbesar" />
+          </ComboBox>
+        </StackPanel>
+        <Grid Grid.Row="5" Margin="0,12,0,0">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="300" />
+          </Grid.ColumnDefinitions>
+          <ListView x:Name="DownloadsListView" Grid.Column="0" SelectionChanged="DownloadsListView_SelectionChanged" />
+          <Border Grid.Column="1" Margin="12,0,0,0" BorderBrush="{StaticResource MdmBorder}" BorderThickness="1,0,0,0" Padding="12,0,0,0">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+              <StackPanel x:Name="DownloadDetail" />
+            </ScrollViewer>
+          </Border>
+        </Grid>
       </Grid>
 
       <!-- Riwayat + File Saya -->
@@ -149,31 +188,55 @@
         </StackPanel>
       </Grid>
 
-      <!-- Tools: pengaturan + alat + tentang -->
+      <!-- Tools: workspace kategori + kartu (paritas v1.1.20 MacToolsView) -->
       <Grid x:Name="ToolsPage" Visibility="Collapsed" Margin="16">
-        <ScrollViewer VerticalScrollBarVisibility="Auto">
-          <StackPanel>
-            <TextBlock Text="Tools" FontSize="20" FontWeight="Bold" />
-            <TextBlock Text="Kecepatan unduhan" FontSize="16" FontWeight="Bold" Margin="0,12,0,4" />
-            <TextBlock Text="Jumlah koneksi paralel per file. File dipecah jadi segmen dan semua segmen diunduh bareng. Kalau server tidak mendukung Range, otomatis balik ke 1 koneksi." TextWrapping="Wrap" Foreground="Gray" />
-            <StackPanel x:Name="ConnectionsRow" Orientation="Horizontal" Margin="0,8,0,0" />
-            <TextBlock Text="Terabox" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
-            <TextBlock Text="Terabox menolak daftar file tanpa login. Isi cookie ndus dari browser yang sudah login Terabox (sekali saja, tersimpan di perangkat)." TextWrapping="Wrap" Foreground="Gray" />
-            <TextBox x:Name="ToolsNdusBox" Margin="0,8,0,0" />
-            <TextBlock Text="Cobalt (Facebook / Instagram / Threads / X / TikTok)" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
-            <TextBlock Text="Server pengambil media. Biarkan bawaan kecuali server itu mati." TextWrapping="Wrap" Foreground="Gray" />
-            <TextBox x:Name="ToolsCobaltBox" Margin="0,8,0,0" />
-            <Button Content="Simpan pengaturan" Click="ToolsSave_Click" Margin="0,12,0,0" Padding="16,4" HorizontalAlignment="Left" />
-            <TextBlock Text="Layanan yang didukung" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
-            <StackPanel x:Name="PlatformNotes" />
-            <TextBlock Text="Riwayat" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
-            <Button x:Name="ToolsClearHistoryBtn" Content="Hapus semua riwayat" Click="ToolsClearHistory_Click" Margin="0,8,0,0" Padding="12,4" HorizontalAlignment="Left" />
-            <TextBlock Text="Alat" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
-            <StackPanel x:Name="ToolsList" />
-            <TextBlock Text="Tentang" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
-            <TextBlock x:Name="ToolsAbout" TextWrapping="Wrap" Foreground="Gray" />
-          </StackPanel>
-        </ScrollViewer>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="180" />
+          <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+          <TextBlock Text="Tools" FontSize="20" FontWeight="Bold" />
+          <ListBox x:Name="ToolsCategoryList" Margin="0,12,0,0" SelectionChanged="ToolsCategory_Changed">
+            <ListBoxItem Content="Semua" IsSelected="True" />
+            <ListBoxItem Content="Unduhan" />
+            <ListBoxItem Content="Developer" />
+            <ListBoxItem Content="Privasi" />
+            <ListBoxItem Content="Jaringan" />
+          </ListBox>
+          <TextBlock Text="Torrent dan Debrid masih eksperimental." TextWrapping="Wrap" Foreground="Gray" Margin="0,16,0,0" />
+        </StackPanel>
+        <Grid Grid.Column="1">
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+          </Grid.RowDefinitions>
+          <TextBox x:Name="ToolsSearchBox" Grid.Row="0" TextChanged="ToolsSearch_TextChanged" ToolTip="Cari alat…" />
+          <ScrollViewer Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+              <WrapPanel x:Name="ToolsCardGrid" />
+              <TextBlock Text="Pengaturan" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+              <TextBlock Text="Kecepatan unduhan" FontSize="16" FontWeight="Bold" Margin="0,12,0,4" />
+              <TextBlock Text="Jumlah koneksi paralel per file. File dipecah jadi segmen dan semua segmen diunduh bareng. Kalau server tidak mendukung Range, otomatis balik ke 1 koneksi." TextWrapping="Wrap" Foreground="Gray" />
+              <StackPanel x:Name="ConnectionsRow" Orientation="Horizontal" Margin="0,8,0,0" />
+              <TextBlock Text="Terabox" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+              <TextBlock Text="Terabox menolak daftar file tanpa login. Isi cookie ndus dari browser yang sudah login Terabox (sekali saja, tersimpan di perangkat)." TextWrapping="Wrap" Foreground="Gray" />
+              <TextBox x:Name="ToolsNdusBox" Margin="0,8,0,0" />
+              <TextBlock Text="Cobalt (Facebook / Instagram / Threads / X / TikTok)" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+              <TextBlock Text="Server pengambil media. Biarkan bawaan kecuali server itu mati." TextWrapping="Wrap" Foreground="Gray" />
+              <TextBox x:Name="ToolsCobaltBox" Margin="0,8,0,0" />
+              <TextBlock Text="Debrid" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+              <TextBlock Text="Kunci API layanan debrid (dipakai LinkResolver untuk link premium). Kosongkan untuk menghapus." TextWrapping="Wrap" Foreground="Gray" />
+              <StackPanel x:Name="DebridKeysBox" Margin="0,8,0,0" />
+              <Button Content="Simpan pengaturan" Click="ToolsSave_Click" Margin="0,12,0,0" Padding="16,4" HorizontalAlignment="Left" />
+              <TextBlock Text="Layanan yang didukung" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+              <StackPanel x:Name="PlatformNotes" />
+              <TextBlock Text="Riwayat" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+              <Button x:Name="ToolsClearHistoryBtn" Content="Hapus semua riwayat" Click="ToolsClearHistory_Click" Margin="0,8,0,0" Padding="12,4" HorizontalAlignment="Left" />
+              <TextBlock Text="Tentang" FontSize="16" FontWeight="Bold" Margin="0,16,0,4" />
+              <TextBlock x:Name="ToolsAbout" TextWrapping="Wrap" Foreground="Gray" />
+            </StackPanel>
+          </ScrollViewer>
+        </Grid>
       </Grid>
 
       <!-- Halaman lain: placeholder sampai slice berikutnya -->

@@ -12,9 +12,15 @@ namespace Mdm.Windows;
 
 public partial class MainWindow : Window
 {
-    private readonly BrowserBridge _bridge;
+    private const string HomeUrl = "https://www.google.com";
+    private readonly List<BrowserTab> _tabs = new();
+    private readonly ClosedTabStack _closedTabs = new();
+    private BrowserTab? _activeTab;
     private readonly DownloadManager _downloads = new();
     private string _lastMediaJson = string.Empty;
+
+    private ChromiumWebBrowser ActiveBrowser => _activeTab!.Browser;
+    private BrowserBridge ActiveBridge => _activeTab!.Bridge;
 
     public MainWindow()
     {
@@ -39,26 +45,10 @@ public partial class MainWindow : Window
         _downloads.Load();
         _downloads.JobsChanged += () =>
             Dispatcher.Invoke(() => { RefreshDownloads(); RefreshHistory(); });
-        // Bridge JS → C# (MdmLog/MdmMedia/MdmShare) didaftarkan SEBELUM
-        // navigasi pertama; URL awal dimuat dari kode, bukan Address XAML.
-        _bridge = new BrowserBridge(Browser);
-        _bridge.MediaFound += json =>
-            Dispatcher.Invoke(() =>
-            {
-                _lastMediaJson = json;
-                StatusText.Text = "Media ditemukan: " + json;
-            });
-        _bridge.ShareRequested += json =>
-            Dispatcher.Invoke(() => StatusText.Text = "Share Terabox: " + json);
-        _bridge.LogMessage += msg =>
-            Dispatcher.Invoke(() => StatusText.Text = msg);
-        Browser.AddressChanged += (_, e) =>
-            Dispatcher.Invoke(() => AddressBox.Text = e.NewValue as string ?? string.Empty);
-        Browser.StatusMessage += (_, e) =>
-            Dispatcher.Invoke(() => StatusText.Text = e.Value ?? string.Empty);
-        Browser.LoadingStateChanged += (_, e) =>
-            Dispatcher.Invoke(() => StatusText.Text = e.IsLoading ? "Memuat…" : "Selesai");
-        Browser.Load("https://www.google.com");
+        // Tab browser pertama (paritas v1.1.20): satu tab = satu
+        // ChromiumWebBrowser + satu BrowserBridge. URL awal dimuat dari
+        // kode, bukan Address XAML.
+        NewTab(HomeUrl);
         RefreshDownloads();
         RefreshHistory();
         BuildToolsPage();
@@ -83,9 +73,142 @@ public partial class MainWindow : Window
     }
 
     private void Go_Click(object sender, RoutedEventArgs e) => Navigate();
-    private void Back_Click(object sender, RoutedEventArgs e) { if (Browser.CanGoBack) Browser.Back(); }
-    private void Forward_Click(object sender, RoutedEventArgs e) { if (Browser.CanGoForward) Browser.Forward(); }
-    private void Reload_Click(object sender, RoutedEventArgs e) => Browser.Reload();
+    // --- Tab browser + buka-ulang tab (paritas v1.1.20) ---
+    private BrowserTab NewTab(string url)
+    {
+        var browser = new ChromiumWebBrowser();
+        var bridge = new BrowserBridge(browser);
+        var tab = new BrowserTab { Id = Guid.NewGuid(), Browser = browser, Bridge = bridge };
+        bridge.MediaFound += json => Dispatcher.Invoke(() =>
+        {
+            // Media tab latar tidak boleh menguasai tombol "Unduh video".
+            if (_activeTab != tab) return;
+            _lastMediaJson = json;
+            StatusText.Text = "Media ditemukan: " + json;
+        });
+        bridge.ShareRequested += json =>
+            Dispatcher.Invoke(() => StatusText.Text = "Share Terabox: " + json);
+        bridge.LogMessage += msg =>
+            Dispatcher.Invoke(() => StatusText.Text = msg);
+        browser.AddressChanged += (_, e) => Dispatcher.Invoke(() =>
+        {
+            if (_activeTab != tab) return;
+            AddressBox.Text = e.NewValue as string ?? string.Empty;
+        });
+        browser.TitleChanged += (_, e) => Dispatcher.Invoke(() =>
+        {
+            var title = e.NewValue?.ToString();
+            tab.Title = string.IsNullOrWhiteSpace(title) ? tab.Browser.Address : title!;
+            RefreshTabStrip();
+        });
+        browser.StatusMessage += (_, e) => Dispatcher.Invoke(() =>
+        {
+            if (_activeTab != tab) return;
+            StatusText.Text = e.Value ?? string.Empty;
+        });
+        browser.LoadingStateChanged += (_, e) => Dispatcher.Invoke(() =>
+        {
+            if (_activeTab != tab) return;
+            StatusText.Text = e.IsLoading ? "Memuat…" : "Selesai";
+        });
+        browser.Load(url);
+        _tabs.Add(tab);
+        BrowserHost.Children.Add(browser);
+        browser.Visibility = Visibility.Collapsed;
+        ActivateTab(tab);
+        return tab;
+    }
+
+    private void ActivateTab(BrowserTab tab)
+    {
+        _activeTab = tab;
+        foreach (var t in _tabs) t.Browser.Visibility = t == tab ? Visibility.Visible : Visibility.Collapsed;
+        AddressBox.Text = tab.Browser.Address ?? string.Empty;
+        RefreshTabStrip();
+    }
+
+    private void RefreshTabStrip()
+    {
+        TabStrip.Children.Clear();
+        foreach (var tab in _tabs)
+        {
+            var title = tab.Title.Length > 24 ? tab.Title[..24] + "…" : tab.Title;
+            var btn = new Button
+            {
+                Content = title,
+                FontWeight = tab == _activeTab ? FontWeights.Bold : FontWeights.Normal,
+                Margin = new Thickness(0, 0, 2, 0),
+                Padding = new Thickness(8, 2, 8, 2),
+            };
+            var t = tab;
+            btn.Click += (_, _) => ActivateTab(t);
+            TabStrip.Children.Add(btn);
+            var close = new Button
+            {
+                Content = "×",
+                Width = 24,
+                Margin = new Thickness(0, 0, 8, 0),
+                Padding = new Thickness(0, 2, 0, 2),
+                ToolTip = "Tutup tab (Ctrl+W)",
+            };
+            close.Click += (_, _) => CloseTab(t);
+            TabStrip.Children.Add(close);
+        }
+        ReopenTabButton.IsEnabled = _closedTabs.Count > 0;
+    }
+
+    private void CloseTab(BrowserTab tab)
+    {
+        // Tab halaman awal tidak dicatat (ala iOS: tab start page tidak
+        // pernah masuk tumpukan tab yang ditutup).
+        if (tab.Browser.Address is { Length: > 0 } addr && addr != HomeUrl)
+            _closedTabs.Record(tab.Title, addr);
+        if (_tabs.Count == 1)
+        {
+            // Tab terakhir: reset jadi halaman awal yang segar (ala iOS),
+            // bukan menutup jendela.
+            tab.Browser.Load(HomeUrl);
+            tab.Title = "Tab baru";
+            RefreshTabStrip();
+            ActivateTab(tab);
+            return;
+        }
+        var idx = _tabs.IndexOf(tab);
+        _tabs.Remove(tab);
+        BrowserHost.Children.Remove(tab.Browser);
+        tab.Browser.Dispose();
+        ActivateTab(_tabs[Math.Max(0, idx - 1)]);
+    }
+
+    private void ReopenClosedTab()
+    {
+        var closed = _closedTabs.Reopen();
+        if (closed == null) return;
+        NewTab(closed.Url);
+        RefreshTabStrip();
+    }
+
+    private void NewTab_Click(object sender, RoutedEventArgs e) => NewTab(HomeUrl);
+
+    private void ReopenTab_Click(object sender, RoutedEventArgs e) => ReopenClosedTab();
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            if (e.Key == Key.T) { NewTab(HomeUrl); e.Handled = true; }
+            else if (e.Key == Key.W && _activeTab != null) { CloseTab(_activeTab); e.Handled = true; }
+        }
+        else if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == Key.T)
+        {
+            ReopenClosedTab(); e.Handled = true;
+        }
+        base.OnKeyDown(e);
+    }
+
+    private void Back_Click(object sender, RoutedEventArgs e) { if (ActiveBrowser.CanGoBack) ActiveBrowser.Back(); }
+    private void Forward_Click(object sender, RoutedEventArgs e) { if (ActiveBrowser.CanGoForward) ActiveBrowser.Forward(); }
+    private void Reload_Click(object sender, RoutedEventArgs e) => ActiveBrowser.Reload();
 
     private void AddressBox_KeyDown(object sender, KeyEventArgs e)
     {
@@ -101,7 +224,7 @@ public partial class MainWindow : Window
         {
             url = "https://" + url;
         }
-        Browser.Load(url);
+        ActiveBrowser.Load(url);
     }
 
     private void DownloadVideo_Click(object sender, RoutedEventArgs e)
@@ -127,14 +250,7 @@ public partial class MainWindow : Window
             _downloads.Enqueue(title, url, ext, 0, type == "video" ? "Video" : "Link");
             StatusText.Text = "Ditambahkan ke antrean: " + title;
             // Pindah ke tab Unduh supaya progresnya langsung kelihatan.
-            foreach (var listItem in NavList.Items)
-            {
-                if (listItem is ListBoxItem lbi && lbi.Tag?.ToString() == "Downloads")
-                {
-                    NavList.SelectedItem = lbi;
-                    break;
-                }
-            }
+            ShowPage("Downloads");
         }
         catch (JsonException)
         {
@@ -176,80 +292,235 @@ public partial class MainWindow : Window
         }
     }
 
-    // --- Tab Unduh: daftar pekerjaan dibangun ulang tiap JobsChanged. ---
+    // --- Tab Unduh: tabel + detail (paritas v1.1.20 MacDownloadsView). ---
     // Pekerjaan sedikit (antrean maks puluhan), rebuild penuh tiap 250 ms
     // lebih sederhana dan aman daripada binding INotifyPropertyChanged.
+    private DownloadFilter _dlFilter = DownloadFilter.All;
+    private DownloadSort _dlSort = DownloadSort.Newest;
+    private string? _selectedJobId;
+
+    private void DlFilter_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        _dlFilter = DlFilterBox.SelectedIndex switch
+        {
+            1 => DownloadFilter.Active,
+            2 => DownloadFilter.Queued,
+            3 => DownloadFilter.Paused,
+            4 => DownloadFilter.Completed,
+            5 => DownloadFilter.Failed,
+            _ => DownloadFilter.All,
+        };
+        RefreshDownloads();
+    }
+
+    private void DlSort_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        _dlSort = DlSortBox.SelectedIndex switch
+        {
+            1 => DownloadSort.Oldest,
+            2 => DownloadSort.Name,
+            3 => DownloadSort.Largest,
+            _ => DownloadSort.Newest,
+        };
+        RefreshDownloads();
+    }
+
+    private void DlSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        RefreshDownloads();
+    }
+
+    private void PauseAll_Click(object sender, RoutedEventArgs e) => _downloads.PauseAll();
+    private void ResumeAll_Click(object sender, RoutedEventArgs e) => _downloads.StartAll();
+
     private void RefreshDownloads()
     {
-        DownloadsList.Children.Clear();
-        var jobs = _downloads.Jobs.ToList();
-        var running = jobs.Count(j => j.Status == DownloadStatus.Downloading);
-        var queued = jobs.Count(j => j.Status == DownloadStatus.Queued);
-        DownloadsSummary.Text = jobs.Count == 0
+        var jobs = DownloadTableQuery.Apply(_downloads.Jobs, _dlFilter, DlSearchBox?.Text, _dlSort);
+        var running = _downloads.Jobs.Count(j => j.Status == DownloadStatus.Downloading);
+        var queued = _downloads.Jobs.Count(j => j.Status == DownloadStatus.Queued);
+        DownloadsSummary.Text = _downloads.Jobs.Count == 0
             ? "Belum ada unduhan. Buka halaman video, lalu tekan “Unduh video”."
-            : $"{running} berjalan, {queued} antre, {jobs.Count} total";
+            : $"{running} berjalan, {queued} antre, {_downloads.Jobs.Count} total";
+        DownloadsListView.Items.Clear();
+        ListViewItem? selected = null;
         foreach (var job in jobs)
         {
-            var border = new Border
-            {
-                BorderBrush = System.Windows.Media.Brushes.LightGray,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(8),
-                Margin = new Thickness(0, 0, 0, 8),
-            };
-            var stack = new StackPanel();
-            stack.Children.Add(new TextBlock
-            {
-                Text = job.Title,
-                FontWeight = FontWeights.Bold,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            });
-            var status = job.Status switch
-            {
-                DownloadStatus.Downloading =>
-                    $"Mengunduh… {job.Progress:P0} • {DownloadEngine.FormatBytes(job.Received)} / {DownloadEngine.FormatBytes(job.Size)}" +
-                    (job.SpeedBps > 0 ? $" • {DownloadEngine.FormatBytes(job.SpeedBps)}/s" : ""),
-                DownloadStatus.Queued => "Antre…",
-                DownloadStatus.Paused => $"Jeda • {DownloadEngine.FormatBytes(job.Received)} / {DownloadEngine.FormatBytes(job.Size)}",
-                DownloadStatus.Completed => $"Selesai • {DownloadEngine.FormatBytes(job.Size)}",
-                DownloadStatus.Failed => "Gagal: " + (job.Error ?? "tidak diketahui"),
-                _ => job.Status.ToString(),
-            };
-            stack.Children.Add(new TextBlock { Text = status, Foreground = System.Windows.Media.Brushes.Gray });
-            if (job.Status is DownloadStatus.Downloading or DownloadStatus.Paused or DownloadStatus.Queued)
-            {
-                stack.Children.Add(new ProgressBar
-                {
-                    Minimum = 0,
-                    Maximum = 1,
-                    Value = job.Progress,
-                    Height = 8,
-                    Margin = new Thickness(0, 4, 0, 4),
-                });
-            }
-            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
-            if (job.Status == DownloadStatus.Downloading)
-            {
-                buttons.Children.Add(MakeJobButton("Jeda", () => _downloads.Pause(job)));
-            }
-            if (job.Status is DownloadStatus.Paused or DownloadStatus.Failed)
-            {
-                buttons.Children.Add(MakeJobButton("Lanjut", () => _downloads.Resume(job)));
-            }
-            if (job.Status != DownloadStatus.Completed)
-            {
-                buttons.Children.Add(MakeJobButton("Batal", () => _downloads.Cancel(job)));
-            }
-            if (job.Status == DownloadStatus.Completed && job.FilePath != null)
-            {
-                var path = job.FilePath;
-                buttons.Children.Add(MakeJobButton("Buka file", () => OpenPath(path)));
-            }
-            if (buttons.Children.Count > 0) stack.Children.Add(buttons);
-            border.Child = stack;
-            DownloadsList.Children.Add(border);
+            var item = new ListViewItem { Content = BuildDownloadRow(job), Tag = job.Id };
+            item.ContextMenu = BuildDownloadMenu(job);
+            if (job.Id == _selectedJobId) selected = item;
+            DownloadsListView.Items.Add(item);
         }
+        if (selected != null) selected.IsSelected = true;
+        RefreshDownloadDetail();
+    }
+
+    /// <summary>Satu baris tabel (ala MacDownloadsView): ikon status, nama + host•ukuran, % + kecepatan/status, bilah progres tipis.</summary>
+    private static UIElement BuildDownloadRow(DownloadJob job)
+    {
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
+        var (glyph, color) = job.Status switch
+        {
+            DownloadStatus.Downloading => ("↓", System.Windows.Media.Brushes.DodgerBlue),
+            DownloadStatus.Queued => ("⏳", System.Windows.Media.Brushes.Gray),
+            DownloadStatus.Paused => ("⏸", System.Windows.Media.Brushes.Orange),
+            DownloadStatus.Completed => ("✓", System.Windows.Media.Brushes.Green),
+            DownloadStatus.Failed => ("✕", System.Windows.Media.Brushes.Red),
+            _ => ("?", System.Windows.Media.Brushes.Gray),
+        };
+        var icon = new TextBlock { Text = glyph, Foreground = color, FontSize = 14, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(icon, 0);
+        grid.Children.Add(icon);
+        var nameStack = new StackPanel();
+        nameStack.Children.Add(new TextBlock { Text = job.Title, FontWeight = FontWeights.Bold, TextTrimming = TextTrimming.CharacterEllipsis });
+        var host = JobHost(job);
+        nameStack.Children.Add(new TextBlock
+        {
+            Text = host + " • " + (job.Size > 0 ? DownloadEngine.FormatBytes(job.Size) : "Ukuran tidak diketahui"),
+            Foreground = System.Windows.Media.Brushes.Gray,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        Grid.SetColumn(nameStack, 1);
+        grid.Children.Add(nameStack);
+        var rightStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Right };
+        rightStack.Children.Add(new TextBlock { Text = $"{job.Progress:P0}", HorizontalAlignment = HorizontalAlignment.Right, FontFamily = new System.Windows.Media.FontFamily("Consolas") });
+        var rightText = job.Status == DownloadStatus.Downloading && job.SpeedBps > 0
+            ? DownloadEngine.FormatBytes(job.SpeedBps) + "/s"
+            : StatusLabel(job.Status);
+        rightStack.Children.Add(new TextBlock { Text = rightText, Foreground = System.Windows.Media.Brushes.Gray, HorizontalAlignment = HorizontalAlignment.Right });
+        Grid.SetColumn(rightStack, 2);
+        grid.Children.Add(rightStack);
+        var bar = new ProgressBar
+        {
+            Minimum = 0, Maximum = 1, Value = job.Progress, Height = 8,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0),
+        };
+        if (job.Status == DownloadStatus.Failed) bar.Foreground = System.Windows.Media.Brushes.Red;
+        Grid.SetColumn(bar, 3);
+        grid.Children.Add(bar);
+        return grid;
+    }
+
+    private static string JobHost(DownloadJob job)
+    {
+        try
+        {
+            var host = new Uri(job.Url).Host;
+            if (host.Length > 0) return host;
+        }
+        catch { }
+        return string.IsNullOrEmpty(job.PlatformLabel) ? "—" : job.PlatformLabel;
+    }
+
+    private static string StatusLabel(DownloadStatus status) => status switch
+    {
+        DownloadStatus.Downloading => "Mengunduh",
+        DownloadStatus.Queued => "Antre",
+        DownloadStatus.Paused => "Jeda",
+        DownloadStatus.Completed => "Selesai",
+        DownloadStatus.Failed => "Gagal",
+        _ => status.ToString(),
+    };
+
+    private ContextMenu BuildDownloadMenu(DownloadJob job)
+    {
+        var menu = new ContextMenu();
+        if (job.Status == DownloadStatus.Downloading)
+            menu.Items.Add(MenuItem("Jeda", () => _downloads.Pause(job)));
+        if (job.Status != DownloadStatus.Downloading && job.Status != DownloadStatus.Completed)
+            menu.Items.Add(MenuItem("Mulai / Lanjutkan", () => _downloads.Resume(job)));
+        if (job.Status == DownloadStatus.Failed)
+            menu.Items.Add(MenuItem("Coba lagi", () => _downloads.Resume(job)));
+        if (menu.Items.Count > 0) menu.Items.Add(new Separator());
+        var openItem = MenuItem("Buka File", () => OpenPath(job.FilePath!));
+        openItem.IsEnabled = job.FilePath != null && File.Exists(job.FilePath);
+        menu.Items.Add(openItem);
+        menu.Items.Add(MenuItem("Tampilkan di folder", () => ShowInFolder(job)));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(MenuItem("Hapus", () => _downloads.Cancel(job)));
+        return menu;
+    }
+
+    private static MenuItem MenuItem(string header, Action onClick)
+    {
+        var item = new MenuItem { Header = header };
+        item.Click += (_, _) => onClick();
+        return item;
+    }
+
+    private static void ShowInFolder(DownloadJob job)
+    {
+        try
+        {
+            if (job.FilePath != null && File.Exists(job.FilePath))
+            {
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{job.FilePath}\"") { UseShellExecute = true });
+                return;
+            }
+            OpenPath(DownloadPaths.DownloadFolder);
+        }
+        catch { }
+    }
+
+    private void DownloadsListView_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (DownloadsListView.SelectedItem is ListViewItem item && item.Tag is string id)
+        {
+            _selectedJobId = id;
+            RefreshDownloadDetail();
+        }
+    }
+
+    /// <summary>Panel detail (ala MacDownloadsView): info + aksi job yang dipilih, atau empty state.</summary>
+    private void RefreshDownloadDetail()
+    {
+        DownloadDetail.Children.Clear();
+        var job = _selectedJobId == null ? null : _downloads.Jobs.FirstOrDefault(j => j.Id == _selectedJobId);
+        if (job == null)
+        {
+            DownloadDetail.Children.Add(new TextBlock
+            {
+                Text = "Pilih download", FontSize = 16, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 8, 0, 4),
+            });
+            DownloadDetail.Children.Add(new TextBlock
+            {
+                Text = "Pilih salah satu unduhan di daftar untuk melihat detailnya.",
+                Foreground = System.Windows.Media.Brushes.Gray, TextWrapping = TextWrapping.Wrap,
+            });
+            return;
+        }
+        DownloadDetail.Children.Add(new TextBlock { Text = job.Title, FontSize = 16, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap });
+        DownloadDetail.Children.Add(new TextBlock { Text = JobHost(job) + " • " + (job.Size > 0 ? DownloadEngine.FormatBytes(job.Size) : "Ukuran tidak diketahui"), Foreground = System.Windows.Media.Brushes.Gray, Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap });
+        DownloadDetail.Children.Add(new TextBlock { Text = job.Url, Foreground = System.Windows.Media.Brushes.Gray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
+        DownloadDetail.Children.Add(new TextBlock { Text = $"Status: {StatusLabel(job.Status)} • {job.Progress:P0} • Diterima {DownloadEngine.FormatBytes(job.Received)}" + (job.SpeedBps > 0 ? $" • {DownloadEngine.FormatBytes(job.SpeedBps)}/s" : ""), Margin = new Thickness(0, 8, 0, 0), TextWrapping = TextWrapping.Wrap });
+        if (job.Error != null)
+            DownloadDetail.Children.Add(new TextBlock { Text = "Gagal: " + job.Error, Foreground = System.Windows.Media.Brushes.Red, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
+        if (job.FilePath != null)
+            DownloadDetail.Children.Add(new TextBlock { Text = job.FilePath, Foreground = System.Windows.Media.Brushes.Gray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
+        DownloadDetail.Children.Add(new ProgressBar { Minimum = 0, Maximum = 1, Value = job.Progress, Height = 8, Margin = new Thickness(0, 8, 0, 8) });
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+        if (job.Status == DownloadStatus.Downloading)
+            buttons.Children.Add(MakeJobButton("Jeda", () => _downloads.Pause(job)));
+        if (job.Status != DownloadStatus.Downloading && job.Status != DownloadStatus.Completed)
+            buttons.Children.Add(MakeJobButton("Mulai / Lanjutkan", () => _downloads.Resume(job)));
+        if (job.Status == DownloadStatus.Failed)
+            buttons.Children.Add(MakeJobButton("Coba lagi", () => _downloads.Resume(job)));
+        if (job.FilePath != null && File.Exists(job.FilePath))
+        {
+            var path = job.FilePath;
+            buttons.Children.Add(MakeJobButton("Buka file", () => OpenPath(path)));
+            buttons.Children.Add(MakeJobButton("Tampilkan di folder", () => ShowInFolder(job)));
+        }
+        if (buttons.Children.Count > 0) DownloadDetail.Children.Add(buttons);
+        var delBtn = MakeJobButton("Hapus", () => _downloads.Cancel(job));
+        delBtn.Margin = new Thickness(0, 8, 0, 0);
+        DownloadDetail.Children.Add(delBtn);
     }
 
     private static Button MakeJobButton(string label, Action onClick)
@@ -271,7 +542,7 @@ public partial class MainWindow : Window
             return;
         }
         ResolveStatus.Text = "Mencari…";
-        DownloadsList.Children.Clear();
+        CandidatesList.Children.Clear();
         var settings = MdmSettings.Load();
         ResolveResult result;
         try
@@ -326,11 +597,12 @@ public partial class MainWindow : Window
                 }
                 StatusText.Text = "Ditambahkan ke antrean: " + job.Title;
                 LinkInput.Text = "";
+                CandidatesList.Children.Clear();
                 ResolveStatus.Text = "";
                 RefreshDownloads();
             };
             panel.Children.Add(btn);
-            DownloadsList.Children.Add(panel);
+            CandidatesList.Children.Add(panel);
         }
         RefreshDownloads();
     }
@@ -548,7 +820,7 @@ public partial class MainWindow : Window
     // --- Toolbar browser: isi kata sandi + forensik (slice 5) ---
     private void Autofill_Click(object sender, RoutedEventArgs e)
     {
-        var site = _bridge.AutofillForCurrentHost();
+        var site = ActiveBridge.AutofillForCurrentHost();
         StatusText.Text = site == null
             ? "Tidak ada kata sandi tersimpan untuk situs ini."
             : "Kata sandi diisi untuk " + site + ".";
@@ -558,7 +830,7 @@ public partial class MainWindow : Window
     {
         var url = AddressBox.Text.Trim();
         if (url.Length == 0) url = "https://www.google.com";
-        var win = new ForensicsWindow(url, js => _bridge.EvalAsync(js),
+        var win = new ForensicsWindow(url, js => ActiveBridge.EvalAsync(js),
             async u =>
             {
                 try
@@ -573,7 +845,7 @@ public partial class MainWindow : Window
             });
         win.Owner = this;
         win.ShowDialog();
-        _bridge.RefreshInjectionScript();
+        foreach (var t in _tabs) t.Bridge.RefreshInjectionScript();
     }
 
     // --- Tab AI (slice 5): chat OpenAI-compatible + sesi tersimpan ---
@@ -884,7 +1156,7 @@ public partial class MainWindow : Window
         win.ShowDialog();
     }
 
-    // --- Tab Tools (slice 5) ---
+    // --- Tab Tools: workspace kategori + kartu (paritas v1.1.20 MacToolsView) ---
     private static readonly (string Name, string Note)[] PlatformNotesData =
     {
         ("Terabox", "Daftar file butuh login. Isi cookie ndus sekali di bawah ini; tanpa login, unduhan video masih bisa lewat segmen HLS."),
@@ -894,6 +1166,51 @@ public partial class MainWindow : Window
         ("Dropbox / Google Drive / MediaFire / PixelDrain / GoFile", "Link file langsung di-resolve ke URL unduhan final, termasuk token konfirmasi Google Drive."),
         ("Short link", "bit.ly, ouo.io, linkvertise, dan pemendek lain di-follow sampai ke link final sebelum diunduh."),
     };
+
+    /// <summary>Satu kartu workspace. Hanya tujuan yang BENAR-BENAR ada yang ditampilkan (aturan iOS: tanpa placeholder) — Musik (slice 4 parkir), Tambah Torrent (tidak ada UI tambah torrent), Remote Control, API Tester, DevTools, dan Proxy &amp; DNS tidak ada di sini.</summary>
+    private sealed record ToolCard(string Icon, string Title, string Subtitle, string Category, string? Pill, Action OnClick);
+
+    private readonly Dictionary<DebridService, TextBox> _debridKeyBoxes = new();
+
+    private List<ToolCard> BuildToolCards()
+    {
+        var s = MdmSettings.Load();
+        var debridCount = Enum.GetValues<DebridService>().Count(svc => s.GetDebridKey(svc) != null);
+        return new()
+        {
+            new("🎬", "Video Grabber", "Deteksi media di halaman → unduh.", "Unduhan", null, () => ShowPage("Browser")),
+            new("☁️", "Terabox", "Tempel link → resolve → unduh.", "Unduhan", null, ShowDownloadsWithLinkFocus),
+            new("▶️", "YouTube", "Tempel link video → unduh .mp4.", "Unduhan", null, ShowDownloadsWithLinkFocus),
+            new("🔶", "MEGA", "Tempel link publik → dekripsi + unduh.", "Unduhan", null, ShowDownloadsWithLinkFocus),
+            new("🔗", "Debrid", "Kunci API layanan debrid.", "Unduhan", $"{debridCount}/5 Key", () => _debridKeyBoxes[DebridService.RealDebrid].Focus()),
+            new("📋", "Log Diagnostik", "Rekaman jaringan + ekspor HAR / JSON / HTML.", "Developer", null, () => Forensics_Click(this, new RoutedEventArgs())),
+            new("🔲", "Pindai QR", "Ketik teks jadi QR, atau pindai dari gambar PNG.", "Developer", null, () =>
+            {
+                var win = new QrWindow(url => ActiveBrowser.Load(url));
+                win.Owner = this;
+                win.ShowDialog();
+            }),
+            new("🛡️", "AdBlock & Ekstensi", "Saklar script + impor .js.", "Privasi", null, () =>
+            {
+                var win = new UserscriptsWindow();
+                win.Owner = this;
+                win.ShowDialog();
+                foreach (var t in _tabs) t.Bridge.RefreshInjectionScript();
+            }),
+            new("🔑", "Kata Sandi", "Simpan + isi otomatis di browser.", "Privasi", null, () =>
+            {
+                var win = new PasswordsWindow();
+                win.Owner = this;
+                win.ShowDialog();
+            }),
+            new("📶", "Berbagi Berkas", "Server file LAN + kode QR untuk perangkat lain.", "Jaringan", null, () =>
+            {
+                var win = new FileSharingWindow();
+                win.Owner = this;
+                win.ShowDialog();
+            }),
+        };
+    }
 
     private void BuildToolsPage()
     {
@@ -932,50 +1249,85 @@ public partial class MainWindow : Window
                 Foreground = System.Windows.Media.Brushes.Gray,
             });
         }
-        AddToolRow("🔑 Kata Sandi", "Simpan + isi otomatis di browser.", () =>
+        foreach (var svc in Enum.GetValues<DebridService>())
         {
-            var win = new PasswordsWindow();
-            win.Owner = this;
-            win.ShowDialog();
-        });
-        AddToolRow("🔲 Pindai QR", "Ketik teks jadi QR, atau pindai dari gambar PNG.", () =>
-        {
-            var win = new QrWindow(url => Browser.Load(url));
-            win.Owner = this;
-            win.ShowDialog();
-        });
-        AddToolRow("📜 Userscript", "Saklar script + impor file .js.", () =>
-        {
-            var win = new UserscriptsWindow();
-            win.Owner = this;
-            win.ShowDialog();
-            _bridge.RefreshInjectionScript();
-        });
-        AddToolRow("🔍 Forensik Web", "Rekaman jaringan halaman ini + ekspor HAR / JSON / HTML.", () => Forensics_Click(this, new RoutedEventArgs()));
-        AddToolRow("📶 Bagikan via WiFi", "Server file LAN + kode QR untuk perangkat lain.", () =>
-        {
-            var win = new FileSharingWindow();
-            win.Owner = this;
-            win.ShowDialog();
-        });
-        ToolsAbout.Text = "Mister Download Manager v0.4.0 — port native (Windows WPF, Linux GTK, Android Kotlin) dari MDM iOS (Swift/SwiftUI).\n\nYang sudah ada: browser + downloader (YouTube, MEGA, Terabox, sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan + AI + kata sandi + QR + forensik + berbagi file WiFi.\n\nYang belum di-port: pemutar media / musik (slice 4, ditunda atas arahan Ruslim).";
+            DebridKeysBox.Children.Add(new TextBlock { Text = svc.Label(), Margin = new Thickness(0, 8, 0, 0) });
+            var box = new TextBox { Margin = new Thickness(0, 4, 0, 0) };
+            _debridKeyBoxes[svc] = box;
+            DebridKeysBox.Children.Add(box);
+        }
+        ToolsAbout.Text = "Mister Download Manager v0.5.0 — port native (Windows WPF, Linux GTK, Android Kotlin) dari MDM iOS (Swift/SwiftUI).\n\nYang sudah ada: browser + downloader (YouTube, MEGA, Terabox, sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan + AI + kata sandi + QR + forensik + berbagi file WiFi.\n\nYang belum di-port: pemutar media / musik (slice 4, ditunda atas arahan Ruslim).";
+        RefreshToolsCards();
         RefreshToolsPage();
     }
 
-    private void AddToolRow(string title, string subtitle, Action onClick)
+    private void ToolsCategory_Changed(object sender, SelectionChangedEventArgs e)
     {
-        var b = new Button
+        if (!IsLoaded) return;
+        RefreshToolsCards();
+    }
+
+    private void ToolsSearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        RefreshToolsCards();
+    }
+
+    private void RefreshToolsCards()
+    {
+        var category = ToolsCategoryList.SelectedIndex switch
         {
-            HorizontalContentAlignment = HorizontalAlignment.Left,
-            Margin = new Thickness(0, 6, 0, 0),
-            Padding = new Thickness(12, 8, 12, 8),
+            1 => "Unduhan",
+            2 => "Developer",
+            3 => "Privasi",
+            4 => "Jaringan",
+            _ => null,
         };
-        var stack = new StackPanel();
-        stack.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.Bold });
-        stack.Children.Add(new TextBlock { Text = subtitle, Foreground = System.Windows.Media.Brushes.Gray });
-        b.Content = stack;
-        b.Click += (_, _) => onClick();
-        ToolsList.Children.Add(b);
+        var q = ToolsSearchBox.Text.Trim();
+        ToolsCardGrid.Children.Clear();
+        foreach (var card in BuildToolCards())
+        {
+            if (category != null && card.Category != category) continue;
+            if (q.Length > 0
+                && !card.Title.Contains(q, StringComparison.OrdinalIgnoreCase)
+                && !card.Subtitle.Contains(q, StringComparison.OrdinalIgnoreCase)) continue;
+            var b = new Button
+            {
+                Width = 220,
+                Margin = new Thickness(0, 0, 12, 12),
+                Padding = new Thickness(12, 10, 12, 10),
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+            };
+            var stack = new StackPanel();
+            var head = new StackPanel { Orientation = Orientation.Horizontal };
+            head.Children.Add(new TextBlock { Text = card.Icon, FontSize = 18, Margin = new Thickness(0, 0, 8, 0) });
+            head.Children.Add(new TextBlock { Text = card.Title, FontWeight = FontWeights.Bold, FontSize = 14, VerticalAlignment = VerticalAlignment.Center });
+            stack.Children.Add(head);
+            stack.Children.Add(new TextBlock { Text = card.Subtitle, Foreground = System.Windows.Media.Brushes.Gray, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
+            if (card.Pill != null)
+                stack.Children.Add(new TextBlock { Text = card.Pill, Foreground = System.Windows.Media.Brushes.DodgerBlue, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 6, 0, 0) });
+            b.Content = stack;
+            b.Click += (_, _) => card.OnClick();
+            ToolsCardGrid.Children.Add(b);
+        }
+    }
+
+    private void ShowPage(string tag)
+    {
+        foreach (var item in NavList.Items)
+        {
+            if (item is ListBoxItem lbi && lbi.Tag?.ToString() == tag)
+            {
+                NavList.SelectedItem = lbi;
+                break;
+            }
+        }
+    }
+
+    private void ShowDownloadsWithLinkFocus()
+    {
+        ShowPage("Downloads");
+        LinkInput.Focus();
     }
 
     private void RefreshToolsPage()
@@ -983,6 +1335,7 @@ public partial class MainWindow : Window
         var s = MdmSettings.Load();
         ToolsNdusBox.Text = s.TeraboxNdus ?? "";
         ToolsCobaltBox.Text = s.CobaltInstance;
+        foreach (var (svc, box) in _debridKeyBoxes) box.Text = s.GetDebridKey(svc) ?? "";
         var count = HistoryStore.Load().Count;
         ToolsClearHistoryBtn.Content = "Hapus semua riwayat (" + count + ")";
         ToolsClearHistoryBtn.IsEnabled = count > 0;
@@ -1000,7 +1353,9 @@ public partial class MainWindow : Window
         var s = MdmSettings.Load();
         s.TeraboxNdus = string.IsNullOrWhiteSpace(ToolsNdusBox.Text) ? null : ToolsNdusBox.Text.Trim();
         s.CobaltInstance = string.IsNullOrWhiteSpace(ToolsCobaltBox.Text) ? "api.cobalt.tools" : ToolsCobaltBox.Text.Trim();
+        foreach (var (svc, box) in _debridKeyBoxes) s.SetDebridKey(svc, box.Text);
         s.Save();
+        RefreshToolsCards();
         StatusText.Text = "Pengaturan disimpan.";
     }
 
