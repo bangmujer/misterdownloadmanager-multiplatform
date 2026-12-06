@@ -1,5 +1,6 @@
 using Gtk;
 using Mdm.Core;
+using System.Text.Json.Nodes;
 using Xilium.CefGlue;
 
 namespace Mdm.Linux;
@@ -16,6 +17,11 @@ namespace Mdm.Linux;
 /// </summary>
 public static class Program
 {
+    /// <summary>Folder profil CEF (cache + cookies + Extensions + WidevineCdm).</summary>
+    public static string CefProfileDir => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        "MisterDownloadManager", "cef-cache");
+
     public static int Main(string[] args)
     {
         MdmDebug.Log($"Main start (pid={Environment.ProcessId}) args={string.Join(" ", args)}");
@@ -39,6 +45,16 @@ public static class Program
         var argv = new string[args.Length + 1];
         argv[0] = Environment.ProcessPath ?? "MisterDownloadManager";
         Array.Copy(args, 0, argv, 1, args.Length);
+        // v0.7.0 Batch C: proxy dari pengaturan (berlaku saat CEF start;
+        // ubah proxy → restart aplikasi). DNS kustom hanya tersimpan.
+        var proxyArg = Mdm.Core.MdmSettings.Load().Proxy.ProxyServerArg;
+        if (proxyArg != null)
+        {
+            var extended = new string[argv.Length + 1];
+            Array.Copy(argv, extended, argv.Length);
+            extended[^1] = "--proxy-server=" + proxyArg;
+            argv = extended;
+        }
         var mainArgs = new CefMainArgs(argv);
         var exitCode = CefRuntime.ExecuteProcess(mainArgs, cefApp, IntPtr.Zero);
         MdmDebug.Log($"ExecuteProcess -> {exitCode}");
@@ -93,11 +109,15 @@ public sealed class MainWindow : Window
     private readonly Notebook _notebook;
     private readonly Entry _addressEntry;
     private readonly Label _statusLabel;
-    private const string HomeUrl = "https://www.google.com";
     private readonly List<BrowserTab> _browserTabs = new();
     private readonly ClosedTabStack _closedTabs = new();
     private BrowserTab? _activeBrowserTab;
     private readonly Box _browserHost;
+    private readonly Overlay _browserOverlay;
+    private readonly ScrolledWindow _startPageScroll;
+    private readonly Box _startPageContent;
+    private bool _editingFavorites;
+    private bool _showAllFavorites;
     private readonly Box _browserTabStrip;
     private readonly Button _reopenTabButton;
     // v0.6.0: bilah cari di halaman.
@@ -108,6 +128,9 @@ public sealed class MainWindow : Window
 
     private CefBrowserView ActiveBrowserView => _activeBrowserTab!.View;
     private readonly DownloadManager _downloads = new();
+    private readonly InterceptRuleStore _interceptRules = InterceptRuleStore.Load();
+    private readonly Queue<(string Scope, ForensicEvent Ev)> _bpQueue = new();
+    private bool _bpDialogOpen;
     private readonly Box _downloadsBox;
     private readonly Box _candidatesBox;
     private readonly Entry _linkEntry;
@@ -152,6 +175,10 @@ public sealed class MainWindow : Window
             _statusLabel.Text = "Link terdeteksi dari clipboard: " + url;
         });
         GLib.Timeout.Add(2000, () => { _clipboardWatcher?.Poll(); return true; });
+        // v0.7.0 Batch D: breakpoint ditahan → dialog jeda (antrean,
+        // satu dialog sekali jalan; JS auto-lanjut setelah 60 dtk).
+        ForensicStore.Instance.PendingBreakpoint += (scope, ev) =>
+            Application.Invoke((_, _) => { _bpQueue.Enqueue((scope, ev)); ShowNextBreakpoint(); });
     }
     private string? _dlSelectedJobId;
     private readonly Box _historyBox;
@@ -200,7 +227,7 @@ public sealed class MainWindow : Window
         var vbox = new Box(Orientation.Vertical, 0);
 
         // Header bar ala Adwaita
-        var header = new HeaderBar { Title = "Mister Download Manager", Subtitle = "v0.6.0 — native GTK", ShowCloseButton = true };
+        var header = new HeaderBar { Title = "Mister Download Manager", Subtitle = "v0.7.0 — native GTK", ShowCloseButton = true };
         Titlebar = header;
 
         // Antrean unduhan (Mdm.Core): pulihkan antrean yang belum selesai.
@@ -208,6 +235,10 @@ public sealed class MainWindow : Window
         _downloads.Connections = mdmSettings.Connections;
         _downloads.Scheduler = DownloadScheduler.FromSettings(mdmSettings);
         _downloads.Load();
+        // v0.7.0 Batch F: pastikan file External Extensions ada untuk semua
+        // ID Web Store yang dikonfigurasi (Chromium mengunduhnya sendiri).
+        foreach (var id in mdmSettings.WebStoreExtensionIds)
+            ChromeExtensions.WriteExternalExtension(Program.CefProfileDir, id);
         _downloads.JobsChanged += () =>
             Application.Invoke((_, _) => { RefreshDownloads(); RefreshHistory(); });
         StartClipboardWatcher(mdmSettings);
@@ -217,8 +248,16 @@ public sealed class MainWindow : Window
         var backBtn = new Button("←");
         var fwdBtn = new Button("→");
         var reloadBtn = new Button("⟳");
-        _addressEntry = new Entry { Text = startUrl, Hexpand = true };
+        var homeBtn = new Button("⌂") { TooltipText = "Halaman awal" };
+        homeBtn.Clicked += (_, _) => { if (_activeBrowserTab != null) ShowStartPage(_activeBrowserTab); };
+        _addressEntry = new Entry { Hexpand = true };
         var goBtn = new Button("Buka");
+        var bookmarkBtn = new Button("☆") { TooltipText = "Simpan halaman ini ke favorit" };
+        bookmarkBtn.Clicked += (_, _) => AddBookmark();
+        var readingBtn = new Button("📖") { TooltipText = "Daftar bacaan" };
+        readingBtn.Clicked += (_, _) => ShowReadingListDialog();
+        var printBtn = new Button("🖨") { TooltipText = "Cetak halaman ini (Ctrl+P)" };
+        printBtn.Clicked += (_, _) => PrintPage();
         var dlBtn = new Button("Unduh video");
         var autofillBtn = new Button("🔑 Isi kata sandi");
         autofillBtn.Clicked += (_, _) => Autofill();
@@ -233,8 +272,12 @@ public sealed class MainWindow : Window
         toolbar.PackStart(backBtn, false, false, 0);
         toolbar.PackStart(fwdBtn, false, false, 0);
         toolbar.PackStart(reloadBtn, false, false, 0);
+        toolbar.PackStart(homeBtn, false, false, 0);
         toolbar.PackStart(_addressEntry, true, true, 0);
         toolbar.PackStart(goBtn, false, false, 0);
+        toolbar.PackStart(bookmarkBtn, false, false, 0);
+        toolbar.PackStart(readingBtn, false, false, 0);
+        toolbar.PackStart(printBtn, false, false, 0);
         toolbar.PackStart(dlBtn, false, false, 0);
         toolbar.PackStart(autofillBtn, false, false, 0);
         toolbar.PackStart(forensicBtn, false, false, 0);
@@ -282,10 +325,10 @@ public sealed class MainWindow : Window
         _browserTabStrip = new Box(Orientation.Horizontal, 4);
         tabStripRow.PackStart(_browserTabStrip, true, true, 0);
         var newTabBtn = new Button("+") { TooltipText = "Tab baru (Ctrl+T)" };
-        newTabBtn.Clicked += (_, _) => NewTab(HomeUrl);
+        newTabBtn.Clicked += (_, _) => NewTab();
         tabStripRow.PackStart(newTabBtn, false, false, 0);
         var incognitoBtn = new Button("◉") { TooltipText = "Tab incognito baru (Ctrl+Shift+N)" };
-        incognitoBtn.Clicked += (_, _) => NewTab(HomeUrl, incognito: true);
+        incognitoBtn.Clicked += (_, _) => NewTab(incognito: true);
         tabStripRow.PackStart(incognitoBtn, false, false, 0);
         _reopenTabButton = new Button("↩") { TooltipText = "Buka tab yang ditutup (Ctrl+Shift+T)" };
         _reopenTabButton.Clicked += (_, _) => ReopenClosedTab();
@@ -296,8 +339,16 @@ public sealed class MainWindow : Window
         _notebook = new Notebook();
 
         _browserHost = new Box(Orientation.Vertical, 0);
-        _notebook.AppendPage(_browserHost, new Label("🌐 Browser"));
-        NewTab(startUrl);
+        // v0.7.0: halaman awal native di atas browser (Gtk.Overlay — Box tidak bisa menumpuk).
+        _browserOverlay = new Overlay();
+        _browserOverlay.Add(_browserHost);
+        _startPageContent = new Box(Orientation.Vertical, 8) { Margin = 16 };
+        _startPageScroll = new ScrolledWindow { Hexpand = true, Vexpand = true };
+        _startPageScroll.Add(_startPageContent);
+        _startPageScroll.Hide();
+        _browserOverlay.AddOverlay(_startPageScroll);
+        _notebook.AppendPage(_browserOverlay, new Label("🌐 Browser"));
+        NewTab(startUrl == "https://www.google.com" ? null : startUrl);
 
         // Tab Unduh: antrean + progres + Tempel Link (slice 3).
         var dlScroll = new ScrolledWindow();
@@ -602,7 +653,7 @@ public sealed class MainWindow : Window
         _toolsClearHistoryBtn.Clicked += (_, _) => { HistoryStore.Clear(); RefreshHistory(); RefreshToolsPage(); };
         toolsOuter.PackStart(_toolsClearHistoryBtn, false, false, 0);
         toolsOuter.PackStart(new Label("Tentang") { Halign = Align.Start }, false, false, 0);
-        toolsOuter.PackStart(new Label("Mister Download Manager v0.6.0 — port native (Windows WPF, Linux GTK, Android Kotlin) dari MDM iOS (Swift/SwiftUI).\n\nYang sudah ada: browser + downloader (YouTube, MEGA, Terabox, sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan + AI + kata sandi + QR + forensik + berbagi file WiFi.\n\nYang belum di-port: pemutar media / musik (slice 4, ditunda atas arahan Ruslim).") { Halign = Align.Start, Wrap = true }, false, false, 0);
+        toolsOuter.PackStart(new Label("Mister Download Manager v0.7.0 — port native (Windows WPF, Linux GTK, Android Kotlin) dari MDM iOS (Swift/SwiftUI).\n\nYang sudah ada: browser + downloader (YouTube, MEGA, Terabox, sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan + AI + kata sandi + QR + forensik + berbagi file WiFi.\n\nYang belum di-port: pemutar media / musik (slice 4, ditunda atas arahan Ruslim).") { Halign = Align.Start, Wrap = true }, false, false, 0);
         toolsScroll.Add(toolsOuter);
         toolsPaned.Pack2(toolsScroll, true, true);
         toolsPaned.Position = 220;
@@ -626,14 +677,18 @@ public sealed class MainWindow : Window
         DeleteEvent += (_, _) => Application.Quit();
         KeyPressEvent += (_, e) =>
         {
+            if (e.Event.Key == Gdk.Key.F12) { ToggleDevTools(); return; }
             var ctrl = (e.Event.State & Gdk.ModifierType.ControlMask) != 0;
             var shift = (e.Event.State & Gdk.ModifierType.ShiftMask) != 0;
             if (!ctrl) return;
-            if (e.Event.Key == Gdk.Key.t && !shift) NewTab(HomeUrl);
+            if (e.Event.Key == Gdk.Key.t && !shift) NewTab();
             else if (e.Event.Key == Gdk.Key.t && shift) ReopenClosedTab();
-            else if (e.Event.Key == Gdk.Key.n && shift) NewTab(HomeUrl, incognito: true);
+            else if (e.Event.Key == Gdk.Key.n && shift) NewTab(incognito: true);
             else if (e.Event.Key == Gdk.Key.f && !shift) ShowFindBar();
+            else if (e.Event.Key == Gdk.Key.p && !shift) PrintPage();
             else if (e.Event.Key == Gdk.Key.w && !shift && _activeBrowserTab != null) CloseTab(_activeBrowserTab);
+            else if ((e.Event.Key == Gdk.Key.i || e.Event.Key == Gdk.Key.I) && shift) ToggleDevTools();
+            else if ((e.Event.Key == Gdk.Key.c || e.Event.Key == Gdk.Key.C) && shift) ToggleDevTools();
         };
         RefreshDownloads();
         RefreshHistory();
@@ -651,7 +706,8 @@ public sealed class MainWindow : Window
 
     // --- Tab browser + buka-ulang tab (paritas v1.1.20) ---
     /// <summary>Tab baru; incognito = request context terpisah tanpa cache persisten (v0.6.0, port iOS).</summary>
-    private BrowserTab NewTab(string url, bool incognito = false, string? groupId = null)
+    /// <summary>Tab baru; tanpa URL = tab halaman awal (v0.7.0, port iOS showsStartPage).</summary>
+    private BrowserTab NewTab(string? url = null, bool incognito = false, string? groupId = null)
     {
         CefRequestContext? rc = null;
         if (incognito)
@@ -659,14 +715,20 @@ public sealed class MainWindow : Window
             // RequestContext tanpa CachePath = penyimpanan in-memory (ala incognito Chrome).
             rc = CefRequestContext.CreateContext(new CefRequestContextSettings { CachePath = "" }, null);
         }
-        var view = new CefBrowserView(url, rc);
-        var tab = new BrowserTab { Id = Guid.NewGuid(), View = view, Url = url, Title = TitleForUrl(url), IsIncognito = incognito, GroupId = groupId };
+        var view = new CefBrowserView(url ?? "about:blank", rc);
+        var tab = new BrowserTab { Id = Guid.NewGuid(), View = view, Url = url ?? "", Title = url == null ? "Tab baru" : TitleForUrl(url), IsIncognito = incognito, GroupId = groupId, IsStartPage = url == null };
+        view.Scope = tab.Id.ToString();
         view.AddressChanged += addr => Application.Invoke((_, _) =>
         {
             tab.Url = addr;
             tab.Title = TitleForUrl(addr);
             if (_activeBrowserTab != tab) return;
             _addressEntry.Text = addr;
+            if (addr.Length > 0 && tab.IsStartPage)
+            {
+                tab.IsStartPage = false;
+                _startPageScroll.Hide();
+            }
             ApplySiteSettings(tab);
             RefreshBrowserTabStrip();
         });
@@ -678,6 +740,19 @@ public sealed class MainWindow : Window
         {
             if (_activeBrowserTab != tab) return;
             _statusLabel.Text = loading ? "Memuat…" : "Selesai";
+            // v0.7.0: halaman selesai dimuat = terapkan zoom per situs +
+            // perbaikan viewport pinch-zoom + catat riwayat browser.
+            if (!loading && !tab.IsIncognito && tab.Url.Length > 0 && tab.Url != "about:blank")
+            {
+                ApplyZoom(tab);
+                BrowserHistoryStore.Add(tab.Title, tab.Url);
+            }
+            // v0.7.0 Batch D: push aturan intercept ke halaman (juga tab
+            // incognito — intercept itu alat, bukan riwayat).
+            if (!loading && tab.Url.Length > 0 && tab.Url != "about:blank")
+            {
+                _ = tab.View.EvalAsync(_interceptRules.BuildPushScript());
+            }
         });
         view.MediaFound += json => Application.Invoke((_, _) =>
         {
@@ -686,6 +761,7 @@ public sealed class MainWindow : Window
             _statusLabel.Text = "Media ditemukan: " + json;
         });
         view.ShareRequested += json => Application.Invoke((_, _) => _statusLabel.Text = "Share Terabox: " + json);
+        view.DevToolsMessage += json => DevToolsStore.Instance.RecordFromJson(tab.Id.ToString(), json);
         _browserTabs.Add(tab);
         _browserHost.PackStart(view, true, true, 0);
         view.Hide();
@@ -700,7 +776,13 @@ public sealed class MainWindow : Window
         {
             if (t == tab) t.View.Show(); else t.View.Hide();
         }
-        _addressEntry.Text = tab.Url;
+        _addressEntry.Text = tab.IsStartPage ? "" : tab.Url;
+        if (tab.IsStartPage)
+        {
+            _startPageScroll.Show();
+            BuildStartPage();
+        }
+        else _startPageScroll.Hide();
         RefreshBrowserTabStrip();
     }
 
@@ -772,17 +854,13 @@ public sealed class MainWindow : Window
         // Tab halaman awal tidak dicatat (ala iOS: tab start page tidak
         // pernah masuk tumpukan tab yang ditutup). Tab incognito juga tidak
         // dicatat (v0.6.0).
-        if (!tab.IsIncognito && tab.Url is { Length: > 0 } addr && addr != HomeUrl)
+        if (!tab.IsIncognito && !tab.IsStartPage && tab.Url is { Length: > 0 } addr)
             _closedTabs.Record(tab.Title, addr);
         if (_browserTabs.Count == 1)
         {
             // Tab terakhir: reset jadi halaman awal yang segar (ala iOS),
             // bukan menutup jendela.
-            tab.View.Load(HomeUrl);
-            tab.Url = HomeUrl;
-            tab.Title = "Tab baru";
-            RefreshBrowserTabStrip();
-            ActivateBrowserTab(tab);
+            ShowStartPage(tab);
             return;
         }
         var idx = _browserTabs.IndexOf(tab);
@@ -909,7 +987,7 @@ public sealed class MainWindow : Window
         }
     }
 
-    /// <summary>Terjemah halaman (v0.6.0): buka versi terjemahan di tab baru.</summary>
+    /// <summary>Terjemah halaman in-place (Batch F v0.7.0, port iOS v1.2.0).</summary>
     private void TranslatePage()
     {
         var url = _activeBrowserTab?.Url;
@@ -918,9 +996,266 @@ public sealed class MainWindow : Window
             _statusLabel.Text = "Buka dulu halaman web untuk diterjemahkan.";
             return;
         }
-        var lang = MdmSettings.Load().TranslateTargetLang;
-        NewTab(TranslateHelper.BuildUrl(url, lang));
-        _statusLabel.Text = "Membuka terjemahan halaman…";
+        var dialog = new Dialog("Terjemahkan halaman", this, DialogFlags.Modal);
+        dialog.SetDefaultSize(420, 280);
+        var content = (Box)dialog.ContentArea;
+        content.PackStart(new Label("Terjemahkan halaman ini (in-place — teks asli tersimpan di halaman, tanpa reload).") { Halign = Align.Start, Wrap = true }, false, false, 6);
+        var langBox = new ComboBoxText();
+        foreach (var lang in PageTranslate.Languages) langBox.AppendText($"{lang.Name} ({lang.Code})");
+        var current = MdmSettings.Load().TranslateTargetLang;
+        var currentIdx = Array.FindIndex(PageTranslate.Languages, l => l.Code == current);
+        langBox.Active = currentIdx >= 0 ? currentIdx : 0;
+        content.PackStart(langBox, false, false, 6);
+        var btnRow = new Box(Orientation.Horizontal, 6);
+        var translateBtn = new Button("Terjemahkan");
+        var restoreBtn = new Button("Tampilkan asli");
+        var closeBtn = new Button("Tutup");
+        btnRow.PackStart(translateBtn, false, false, 0);
+        btnRow.PackStart(restoreBtn, false, false, 0);
+        btnRow.PackStart(closeBtn, false, false, 0);
+        content.PackStart(btnRow, false, false, 6);
+        var status = new Label("") { Halign = Align.Start, Wrap = true };
+        content.PackStart(status, false, false, 6);
+        content.PackStart(new Label("Endpoint Google Translate (tanpa API key, tidak resmi — bisa diganti). Terjemahan per tab; pindah tab / muat ulang = kembali ke teks asli.") { Halign = Align.Start, Wrap = true }, false, false, 6);
+        translateBtn.Clicked += (_, _) =>
+        {
+            translateBtn.Sensitive = false;
+            status.Text = "Menerjemahkan…";
+            var lang = PageTranslate.Languages[langBox.Active >= 0 ? langBox.Active : 0];
+            Task.Run(async () =>
+            {
+                var msg = await TranslateActiveTabAsync(lang.Code);
+                Application.Invoke((_, _) => { status.Text = msg; translateBtn.Sensitive = true; });
+            });
+        };
+        restoreBtn.Clicked += (_, _) =>
+        {
+            restoreBtn.Sensitive = false;
+            status.Text = "Mengembalikan teks asli…";
+            Task.Run(async () =>
+            {
+                var msg = await RestoreActiveTabAsync();
+                Application.Invoke((_, _) => { status.Text = msg; restoreBtn.Sensitive = true; });
+            });
+        };
+        closeBtn.Clicked += (_, _) => dialog.Respond(ResponseType.Close);
+        dialog.ShowAll();
+        dialog.Run();
+        dialog.Destroy();
+    }
+
+    /// <summary>Terjemahkan tab aktif in-place; kembalikan pesan status untuk dialog.</summary>
+    private async Task<string> TranslateActiveTabAsync(string target)
+    {
+        var tab = _activeBrowserTab;
+        if (tab == null) return "Tidak ada tab aktif.";
+        try
+        {
+            var json = await tab.View.EvalAsync("JSON.stringify(" + PageTranslate.CollectScript + ")");
+            if (string.IsNullOrEmpty(json) || json == "[]")
+                return "Tidak ada teks yang bisa diterjemahkan di halaman ini.";
+            var translated = await PageTranslate.TranslateCollectedAsync(json, target);
+            var appliedStr = await tab.View.EvalAsync(PageTranslate.ApplyScript(translated));
+            if (!int.TryParse(appliedStr, out var n) || n <= 0)
+                return "Halaman berubah saat menerjemahkan, coba lagi.";
+            var lang = PageTranslate.Languages.FirstOrDefault(l => l.Code == target);
+            var s = MdmSettings.Load();
+            s.TranslateTargetLang = target;
+            s.Save();
+            return $"Diterjemahkan ke {lang?.Name ?? target} ({n} teks).";
+        }
+        catch (PageTranslate.TranslateException ex) { return ex.Message; }
+        catch (Exception ex) { return "Gagal: " + ex.Message; }
+    }
+
+    /// <summary>Kembalikan teks asli tab aktif (tanpa reload).</summary>
+    private async Task<string> RestoreActiveTabAsync()
+    {
+        var tab = _activeBrowserTab;
+        if (tab == null) return "Tidak ada tab aktif.";
+        try
+        {
+            var r = await tab.View.EvalAsync(PageTranslate.RestoreScript);
+            return r.Trim() == "true" ? "Teks asli ditampilkan kembali."
+                : "Halaman berubah saat menerjemahkan, coba lagi.";
+        }
+        catch (Exception ex) { return "Gagal: " + ex.Message; }
+    }
+
+    /// <summary>
+    /// Ekstensi Chrome (Batch F v0.7.0, port iOS v1.2.0 NativeExtensionsView).
+    /// Web Store: ID ditulis ke "External Extensions" profil — Chromium
+    /// mengunduh + memasang sendiri, aktif luncuran berikut. Load unpacked:
+    /// langsung jalan lewat CefGlue LoadExtension.
+    /// </summary>
+    private void ShowExtensionsDialog()
+    {
+        var profileDir = Program.CefProfileDir;
+        var dialog = new Dialog("Ekstensi Chrome", this, DialogFlags.Modal);
+        dialog.SetDefaultSize(640, 520);
+        var content = (Box)dialog.ContentArea;
+        content.PackStart(new Label("Ekstensi") { Halign = Align.Start }, false, false, 4);
+        var addRow = new Box(Orientation.Horizontal, 6);
+        var idEntry = new Entry { Hexpand = true };
+        idEntry.PlaceholderText = "Tempel URL atau ID Chrome Web Store";
+        var addBtn = new Button("Tambah");
+        addRow.PackStart(idEntry, true, true, 0);
+        addRow.PackStart(addBtn, false, false, 0);
+        content.PackStart(addRow, false, false, 4);
+        content.PackStart(new Label("Ekstensi dari Web Store diunduh Chromium di latar belakang dan aktif saat app dibuka lagi.") { Halign = Align.Start, Wrap = true }, false, false, 4);
+        var unpackedBtn = new Button("Load Unpacked…");
+        content.PackStart(unpackedBtn, false, false, 8);
+        var listBox = new ListBox();
+        var scroll = new ScrolledWindow { HeightRequest = 280 };
+        scroll.Add(listBox);
+        content.PackStart(scroll, true, true, 4);
+        var status = new Label("") { Halign = Align.Start, Wrap = true };
+        content.PackStart(status, false, false, 4);
+        var closeBtn = new Button("Tutup");
+        content.PackStart(closeBtn, false, false, 4);
+
+        void RefreshList()
+        {
+            foreach (var child in listBox.Children.ToList()) listBox.Remove(child);
+            var installed = ChromeExtensions.ListInstalled(profileDir);
+            if (installed.Count == 0)
+            {
+                listBox.Add(new Label("Belum ada ekstensi terpasang.") { Halign = Align.Start });
+                listBox.ShowAll();
+                return;
+            }
+            var states = ChromeExtensions.ReadExtensionStates(profileDir);
+            var loaded = ChromeExtensionHost.ListLoaded().ToDictionary(e => e.Id);
+            foreach (var ext in installed)
+            {
+                var enabled = !states.TryGetValue(ext.Id, out var st) || st;
+                var row = new ListBoxRow();
+                var box = new Box(Orientation.Vertical, 2) { Margin = 6 };
+                box.PackStart(new Label(ext.Name) { Halign = Align.Start }, false, false, 0);
+                box.PackStart(new Label($"v{ext.Version} · {ext.Source} · {(enabled ? "Aktif" : "Nonaktif")}") { Halign = Align.Start }, false, false, 0);
+                if (!string.IsNullOrEmpty(ext.Description))
+                    box.PackStart(new Label(ext.Description) { Halign = Align.Start, Wrap = true }, false, false, 0);
+                var btnRow = new Box(Orientation.Horizontal, 6);
+                var toggleBtn = new Button(enabled ? "Nonaktifkan" : "Aktifkan");
+                var extId = ext.Id;
+                var wantEnable = !enabled;
+                toggleBtn.Clicked += (_, _) =>
+                {
+                    if (wantEnable)
+                    {
+                        var ok = ChromeExtensionHost.SetEnabled(extId, true);
+                        if (ok && loaded.TryGetValue(extId, out var le) && !string.IsNullOrEmpty(le.Path))
+                            ChromeExtensionHost.LoadUnpacked(le.Path);
+                        else if (ok)
+                        {
+                            // Path tidak diketahui dari CEF — cari di folder profil.
+                            var dir = System.IO.Path.Combine(profileDir, "Extensions", extId);
+                            var vers = Directory.Exists(dir) ? Directory.GetDirectories(dir).OrderByDescending(v => v, StringComparer.Ordinal).FirstOrDefault() : null;
+                            if (vers != null) ChromeExtensionHost.LoadUnpacked(vers);
+                        }
+                        status.Text = ok ? "Ekstensi diaktifkan." : "Gagal mengaktifkan ekstensi.";
+                    }
+                    else
+                    {
+                        ChromeExtensionHost.Unload(extId);
+                        var ok = ChromeExtensionHost.SetEnabled(extId, false);
+                        status.Text = ok ? "Ekstensi dinonaktifkan." : "Ekstensi di-unload (status preferensi gagal ditulis).";
+                    }
+                    RefreshList();
+                };
+                var removeBtn = new Button("Hapus");
+                removeBtn.Clicked += (_, _) =>
+                {
+                    ChromeExtensionHost.Unload(extId);
+                    if (ext.FromWebStore)
+                    {
+                        ChromeExtensions.RemoveExternalExtension(profileDir, extId);
+                        var s = MdmSettings.Load();
+                        s.WebStoreExtensionIds.Remove(extId);
+                        s.Save();
+                    }
+                    ChromeExtensions.DeleteInstalledDir(profileDir, extId);
+                    status.Text = "Ekstensi dihapus.";
+                    RefreshList();
+                };
+                btnRow.PackStart(toggleBtn, false, false, 0);
+                btnRow.PackStart(removeBtn, false, false, 0);
+                box.PackStart(btnRow, false, false, 4);
+                row.Add(box);
+                listBox.Add(row);
+            }
+            listBox.ShowAll();
+        }
+
+        addBtn.Clicked += (_, _) =>
+        {
+            var id = ChromeExtensions.ParseWebStoreId(idEntry.Text);
+            if (id == null)
+            {
+                status.Text = "ID tidak valid — tempel URL Chrome Web Store atau ID 32 hurufnya.";
+                return;
+            }
+            ChromeExtensions.WriteExternalExtension(profileDir, id);
+            var s = MdmSettings.Load();
+            if (!s.WebStoreExtensionIds.Contains(id)) { s.WebStoreExtensionIds.Add(id); s.Save(); }
+            idEntry.Text = "";
+            status.Text = "Ditambahkan. Ekstensi terpasang otomatis saat app dibuka lagi.";
+            RefreshList();
+        };
+        unpackedBtn.Clicked += (_, _) =>
+        {
+            var chooser = new FileChooserDialog("Pilih manifest.json di folder ekstensi",
+                dialog, FileChooserAction.Open, "Batal", ResponseType.Cancel, "Pilih", ResponseType.Accept);
+            var filter = new FileFilter { Name = "manifest.json" };
+            filter.AddPattern("manifest.json");
+            chooser.AddFilter(filter);
+            if (chooser.Run() != (int)ResponseType.Accept || string.IsNullOrEmpty(chooser.Filename))
+            {
+                chooser.Destroy();
+                return;
+            }
+            var dir = System.IO.Path.GetDirectoryName(chooser.Filename) ?? "";
+            chooser.Destroy();
+            var (ok, err) = ChromeExtensionHost.LoadUnpacked(dir);
+            status.Text = ok ? "Ekstensi unpacked dimuat dan langsung aktif." : "Gagal memuat: " + err;
+            RefreshList();
+        };
+        closeBtn.Clicked += (_, _) => dialog.Respond(ResponseType.Close);
+        RefreshList();
+        dialog.ShowAll();
+        dialog.Run();
+        dialog.Destroy();
+    }
+
+    /// <summary>Widevine (DRM) (Batch F v0.7.0, port iOS v1.2.0 NativeWidevineView).</summary>
+    private void ShowWidevineDialog()
+    {
+        var profileDir = Program.CefProfileDir;
+        var dialog = new Dialog("Widevine (DRM)", this, DialogFlags.Modal);
+        dialog.SetDefaultSize(480, 280);
+        var content = (Box)dialog.ContentArea;
+        content.PackStart(new Label("Widevine (DRM)") { Halign = Align.Start }, false, false, 4);
+        var status = new Label("Memeriksa…") { Halign = Align.Start };
+        content.PackStart(status, false, false, 8);
+        void RefreshStatus() => status.Text = "Status: " + WidevineStatus.Describe(profileDir).Text;
+        var installBtn = new Button("Pasang Widevine sekarang");
+        installBtn.Clicked += (_, _) =>
+        {
+            NewTab(WidevineStatus.TestPageUrl);
+            status.Text = "Membuka halaman uji EME — CDM diunduh Chromium di latar belakang bila belum ada.";
+        };
+        content.PackStart(installBtn, false, false, 4);
+        var refreshBtn = new Button("Periksa lagi");
+        refreshBtn.Clicked += (_, _) => RefreshStatus();
+        content.PackStart(refreshBtn, false, false, 8);
+        content.PackStart(new Label("Widevine membuat video ber-DRM (Spotify, dll.) bisa diputar. CDM yang dipakai software (L3) di host yang tidak terverifikasi — sebagian layanan membatasi kualitas atau menolak; tes di mesin asli yang menentukan.") { Halign = Align.Start, Wrap = true }, false, false, 4);
+        var closeBtn = new Button("Tutup");
+        closeBtn.Clicked += (_, _) => dialog.Respond(ResponseType.Close);
+        content.PackStart(closeBtn, false, false, 4);
+        RefreshStatus();
+        dialog.ShowAll();
+        dialog.Run();
+        dialog.Destroy();
     }
 
     /// <summary>Pengaturan per situs (v0.6.0): UA, gambar, JS untuk host ini + Reset.</summary>
@@ -936,8 +1271,34 @@ public sealed class MainWindow : Window
         var settings = MdmSettings.Load();
         var setting = SiteSettingsStore.GetForHost(settings.SiteSettings, host);
         var dialog = new Dialog("Pengaturan situs — " + host, this, DialogFlags.Modal);
-        dialog.SetDefaultSize(420, 360);
+        dialog.SetDefaultSize(420, 440);
         var content = (Box)dialog.ContentArea;
+        // v0.7.0: zoom per situs (port iOS adjustZoom) — diterapkan langsung tanpa muat ulang.
+        content.PackStart(new Label("Zoom halaman:") { Halign = Align.Start }, false, false, 4);
+        var zoomRow = new Box(Orientation.Horizontal, 8);
+        var zoomLabel = new Label("") { Halign = Align.Start };
+        var zoomOutBtn = new Button("−");
+        var zoomInBtn = new Button("+");
+        var zoomResetBtn = new Button("Reset 100%");
+        void RefreshZoomLabel() => zoomLabel.Text = $"{SiteZoom.ZoomScaleFor(host, MdmSettings.Load().SiteZoom) * 100:0}%";
+        void SetZoom(double scale)
+        {
+            var s = MdmSettings.Load();
+            if (scale == 1.0) s.SiteZoom.Remove(SiteZoom.CleanHost(host));
+            else s.SiteZoom[SiteZoom.CleanHost(host)] = scale;
+            s.Save();
+            RefreshZoomLabel();
+            if (_activeBrowserTab != null) ApplyZoom(_activeBrowserTab);
+        }
+        zoomOutBtn.Clicked += (_, _) => SetZoom(SiteZoom.Adjust(SiteZoom.ZoomScaleFor(host, MdmSettings.Load().SiteZoom), -SiteZoom.Step));
+        zoomInBtn.Clicked += (_, _) => SetZoom(SiteZoom.Adjust(SiteZoom.ZoomScaleFor(host, MdmSettings.Load().SiteZoom), SiteZoom.Step));
+        zoomResetBtn.Clicked += (_, _) => SetZoom(1.0);
+        zoomRow.PackStart(zoomLabel, false, false, 0);
+        zoomRow.PackStart(zoomOutBtn, false, false, 0);
+        zoomRow.PackStart(zoomInBtn, false, false, 0);
+        zoomRow.PackStart(zoomResetBtn, false, false, 0);
+        content.PackStart(zoomRow, false, false, 4);
+        RefreshZoomLabel();
         content.PackStart(new Label("User-Agent:") { Halign = Align.Start }, false, false, 4);
         var uaBox = new ComboBoxText();
         uaBox.AppendText("Bawaan browser");
@@ -1044,7 +1405,7 @@ public sealed class MainWindow : Window
 
     private static string TitleForUrl(string url)
     {
-        if (url == HomeUrl) return "Tab baru";
+        if (string.IsNullOrEmpty(url)) return "Tab baru";
         try
         {
             var host = new Uri(url).Host;
@@ -1056,11 +1417,728 @@ public sealed class MainWindow : Window
 
     private void Navigate()
     {
-        var url = _addressEntry.Text.Trim();
-        if (url.Length == 0) return;
-        if (!url.StartsWith("http://") && !url.StartsWith("https://")) url = "https://" + url;
+        var text = _addressEntry.Text.Trim();
+        if (text.Length == 0) return;
+        var url = SearchEngine.ResolveAddressInput(text, MdmSettings.Load().SearchEngine);
+        if (url == null) return;
+        if (_activeBrowserTab != null)
+        {
+            _activeBrowserTab.IsStartPage = false;
+            _startPageScroll.Hide();
+        }
         _addressEntry.Text = url;
         ActiveBrowserView.Load(url);
+    }
+
+    // --- Halaman awal / bookmark / daftar bacaan / cetak / zoom (v0.7.0) ---
+    /// <summary>Ubah tab jadi tab halaman awal (ala iOS): tampilkan panel.</summary>
+    private void ShowStartPage(BrowserTab tab)
+    {
+        tab.IsStartPage = true;
+        tab.Title = "Tab baru";
+        _addressEntry.Text = "";
+        _startPageScroll.Show();
+        BuildStartPage();
+        RefreshBrowserTabStrip();
+        ActivateBrowserTab(tab);
+    }
+
+    private void AddBookmark()
+    {
+        var url = _activeBrowserTab?.Url;
+        if (string.IsNullOrWhiteSpace(url) || _activeBrowserTab?.IsStartPage == true)
+        {
+            _statusLabel.Text = "Buka dulu halaman web untuk disimpan ke favorit.";
+            return;
+        }
+        var settings = MdmSettings.Load();
+        if (settings.Bookmarks.Any(b => b.Url == url))
+        {
+            _statusLabel.Text = "Sudah ada di favorit.";
+            return;
+        }
+        settings.Bookmarks.Add(new Mdm.Core.Bookmark(Guid.NewGuid().ToString(), _activeBrowserTab!.Title, url));
+        settings.Save();
+        _statusLabel.Text = "Ditambahkan ke favorit.";
+    }
+
+    private void PrintPage()
+    {
+        if (_activeBrowserTab == null || _activeBrowserTab.IsStartPage || string.IsNullOrEmpty(_activeBrowserTab.Url))
+        {
+            _statusLabel.Text = "Buka dulu halaman web untuk mencetak.";
+            return;
+        }
+        try
+        {
+            ActiveBrowserView.Print();
+            _statusLabel.Text = "Dialog cetak dibuka.";
+        }
+        catch (Exception ex)
+        {
+            _statusLabel.Text = "Cetak gagal: " + ex.Message;
+        }
+    }
+
+    /// <summary>Terapkan zoom per situs + perbaikan viewport pinch-zoom (v0.7.0, port iOS applyZoom).</summary>
+    private void ApplyZoom(BrowserTab tab)
+    {
+        try
+        {
+            var host = SiteSettingsStore.HostOf(tab.Url);
+            if (string.IsNullOrWhiteSpace(host)) return;
+            var scale = SiteZoom.ZoomScaleFor(host, MdmSettings.Load().SiteZoom);
+            _ = tab.View.EvalAsync(SiteZoom.ApplyZoomScript(scale));
+            _ = tab.View.EvalAsync(SiteZoom.PinchZoomScript);
+        }
+        catch { }
+    }
+
+    // --- Halaman awal native (v0.7.0, port iOS StartPageView + ReadingListView) ---
+    private static readonly System.Net.Http.HttpClient _faviconHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
+
+    /// <summary>Bangun ulang isi halaman awal dari bookmark + riwayat + daftar bacaan.</summary>
+    private void BuildStartPage()
+    {
+        foreach (var child in _startPageContent.Children.ToArray()) _startPageContent.Remove(child);
+        var settings = MdmSettings.Load();
+        var history = BrowserHistoryStore.Load();
+        var reading = ReadingListStore.Load();
+
+        var searchRow = new Box(Orientation.Horizontal, 8) { Margin = 8 };
+        var searchEntry = new Entry { PlaceholderText = "Cari dengan " + settings.SearchEngine + "…", Hexpand = true };
+        searchEntry.Activated += (_, _) => StartPageSearch(searchEntry.Text);
+        searchRow.PackStart(searchEntry, true, true, 0);
+        var engineBox = new ComboBoxText();
+        foreach (var engine in SearchEngine.All) engineBox.AppendText(engine);
+        engineBox.Active = Math.Max(0, Array.IndexOf(SearchEngine.All, settings.SearchEngine));
+        engineBox.Changed += (_, _) =>
+        {
+            var s = MdmSettings.Load();
+            s.SearchEngine = engineBox.ActiveText ?? "Google";
+            s.Save();
+            searchEntry.PlaceholderText = "Cari dengan " + s.SearchEngine + "…";
+        };
+        searchRow.PackStart(engineBox, false, false, 0);
+        var voiceBtn = new Button("🎙") { TooltipText = "Cari dengan suara" };
+        voiceBtn.Clicked += (_, _) => _ = StartPageVoiceSearchAsync(voiceBtn, searchEntry);
+        searchRow.PackStart(voiceBtn, false, false, 0);
+        _startPageContent.PackStart(searchRow, false, false, 0);
+
+        foreach (var section in settings.StartPageSections)
+        {
+            if (!section.Visible) continue;
+            switch (section.Id)
+            {
+                case "favorites": BuildFavoritesSection(settings); break;
+                case "privacy": BuildPrivacySection(settings, history); break;
+                case "reading": BuildReadingSection(reading); break;
+                case "recent": BuildHistorySection("Terakhir Dikunjungi", StartPageData.RecentItems(history), e => StartPageData.RelativeDayString(e.Date)); break;
+                case "frequent":
+                    var freq = StartPageData.FrequentItems(history);
+                    BuildHistorySection("Sering Dikunjungi", freq.Select(x => x.Entry).ToList(), e => $"{freq.First(x => x.Entry.Id == e.Id).Count} kunjungan");
+                    break;
+                case "recommended": BuildRecommendedSection(); break;
+            }
+        }
+        _startPageContent.PackStart(new Label("Seksi halaman awal diatur di Pengaturan (tombol Pengaturan di tab Unduh).") { Halign = Align.Start }, false, false, 4);
+        _startPageContent.ShowAll();
+    }
+
+    private void StartPageSearch(string query)
+    {
+        var url = SearchEngine.ResolveAddressInput(query, MdmSettings.Load().SearchEngine);
+        if (url == null || _activeBrowserTab == null) return;
+        _activeBrowserTab.IsStartPage = false;
+        _startPageScroll.Hide();
+        ActiveBrowserView.Load(url);
+    }
+
+    private async Task StartPageVoiceSearchAsync(Button voiceBtn, Entry searchEntry)
+    {
+        if (_voiceInput.IsRecording)
+        {
+            voiceBtn.Label = "🎙";
+            _statusLabel.Text = "Mentranskrip rekaman…";
+            var whisper = new WhisperClient(_aiSettings);
+            var (text, error) = await _voiceInput.StopAndTranscribeAsync(whisper);
+            if (error != null) { _statusLabel.Text = "Cari suara gagal: " + error; return; }
+            if (!string.IsNullOrWhiteSpace(text)) { searchEntry.Text = text; StartPageSearch(text); }
+            return;
+        }
+        if (!new AiClient(_aiSettings).Configured)
+        {
+            _statusLabel.Text = "Isi base URL + kunci API dulu (tab AI → Pengaturan) — cari suara memakai provider yang sama.";
+            return;
+        }
+        var (ok, startError) = await _voiceInput.StartRecordingAsync();
+        if (!ok) { _statusLabel.Text = "Cari suara gagal: " + startError; return; }
+        voiceBtn.Label = "⏹";
+        _statusLabel.Text = "Merekam… ketuk ⏹ untuk berhenti dan mencari.";
+    }
+
+    private static Label SectionTitle(string text)
+    {
+        var label = new Label { Halign = Align.Start };
+        label.Markup = "<b><big>" + GLib.Markup.EscapeText(text) + "</big></b>";
+        return label;
+    }
+
+    private void BuildFavoritesSection(MdmSettings settings)
+    {
+        var header = new Box(Orientation.Horizontal, 8);
+        header.PackStart(SectionTitle("Situs Favorit"), false, false, 0);
+        var editBtn = new Button(_editingFavorites ? "Selesai" : "Edit");
+        editBtn.Clicked += (_, _) => { _editingFavorites = !_editingFavorites; BuildStartPage(); };
+        header.PackStart(editBtn, false, false, 0);
+        _startPageContent.PackStart(header, false, false, 4);
+
+        var visible = _showAllFavorites ? settings.Bookmarks : settings.Bookmarks.Take(8).ToList();
+        var grid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
+        var i = 0;
+        foreach (var mark in visible)
+        {
+            var host = StartPageData.HostOf(mark.Url) ?? "";
+            var tile = new Button();
+            var stack = new Box(Orientation.Vertical, 4);
+            stack.PackStart(FaviconImage(host, 54), false, false, 0);
+            stack.PackStart(new Label(mark.Title) { Halign = Align.Center, MaxWidthChars = 14, Ellipsize = Pango.EllipsizeMode.End }, false, false, 0);
+            tile.Add(stack);
+            var m = mark;
+            tile.Clicked += (_, _) => { if (!_editingFavorites) StartPageSearch(m.Url); };
+            if (_editingFavorites)
+            {
+                tile.ButtonPressEvent += (_, e) =>
+                {
+                    if (e.Event.Button != 3) return;
+                    var s = MdmSettings.Load();
+                    s.Bookmarks.RemoveAll(b => b.Id == m.Id);
+                    s.Save();
+                    BuildStartPage();
+                };
+                tile.TooltipText = "Klik kanan untuk hapus favorit";
+            }
+            grid.Attach(tile, i % 4, i / 4, 1, 1);
+            i++;
+        }
+        var addTile = new Button("＋ Tambah");
+        addTile.Clicked += (_, _) => ShowAddBookmarkDialog();
+        grid.Attach(addTile, i % 4, i / 4, 1, 1);
+        _startPageContent.PackStart(grid, false, false, 4);
+        if (settings.Bookmarks.Count > 8)
+        {
+            var moreBtn = new Button(_showAllFavorites ? "Lebih Sedikit" : $"Lihat Semua ({settings.Bookmarks.Count})");
+            moreBtn.Clicked += (_, _) => { _showAllFavorites = !_showAllFavorites; BuildStartPage(); };
+            _startPageContent.PackStart(moreBtn, false, false, 8);
+        }
+    }
+
+    private void BuildPrivacySection(MdmSettings settings, List<BrowserHistoryEntry> history)
+    {
+        var hosts = StartPageData.DistinctHostsLast7Days(history);
+        var adBlockOn = settings.IsBuiltinEnabled("adblock.js");
+        var text = adBlockOn
+            ? $"AdBlock aktif — iklan disembunyikan di halaman (permintaan iklan tetap dimuat di latar). Dalam tujuh hari terakhir kamu mengunjungi {hosts} situs web."
+            : $"Dalam tujuh hari terakhir kamu mengunjungi {hosts} situs web. AdBlock nonaktif — nyalakan untuk menyembunyikan iklan.";
+        var label = new Label("🛡 " + text) { Halign = Align.Start, Wrap = true };
+        _startPageContent.PackStart(label, false, false, 8);
+    }
+
+    private void BuildReadingSection(List<ReadingListItem> reading)
+    {
+        var header = new Box(Orientation.Horizontal, 8);
+        header.PackStart(SectionTitle("Daftar Bacaan"), false, false, 0);
+        var allBtn = new Button("Lihat semua");
+        allBtn.Clicked += (_, _) => ShowReadingListDialog();
+        header.PackStart(allBtn, false, false, 0);
+        _startPageContent.PackStart(header, false, false, 4);
+        if (reading.Count == 0)
+        {
+            _startPageContent.PackStart(new Label("Belum ada — simpan halaman lewat tombol 📖 di address bar.") { Halign = Align.Start }, false, false, 8);
+            return;
+        }
+        foreach (var item in reading.Take(4))
+            _startPageContent.PackStart(ReadingRow(item), false, false, 2);
+    }
+
+    private Button ReadingRow(ReadingListItem item)
+    {
+        var host = StartPageData.HostOf(item.Url) ?? item.Url;
+        var row = new Button();
+        var stack = new Box(Orientation.Horizontal, 8);
+        stack.PackStart(FaviconImage(host, 28), false, false, 0);
+        var texts = new Box(Orientation.Vertical, 0);
+        var titleLabel = new Label(string.IsNullOrEmpty(item.Title) ? item.Url : item.Title) { Halign = Align.Start, MaxWidthChars = 60, Ellipsize = Pango.EllipsizeMode.End };
+        texts.PackStart(titleLabel, false, false, 0);
+        texts.PackStart(new Label(host) { Halign = Align.Start }, false, false, 0);
+        stack.PackStart(texts, true, true, 0);
+        row.Add(stack);
+        var it = item;
+        row.Clicked += (_, _) =>
+        {
+            ReadingListStore.MarkRead(it.Id, true);
+            StartPageSearch(it.Url);
+        };
+        return row;
+    }
+
+    private void BuildHistorySection(string title, List<BrowserHistoryEntry> items, Func<BrowserHistoryEntry, string> footnote)
+    {
+        _startPageContent.PackStart(SectionTitle(title), false, false, 4);
+        if (items.Count == 0)
+        {
+            _startPageContent.PackStart(new Label("Belum ada riwayat.") { Halign = Align.Start }, false, false, 8);
+            return;
+        }
+        var grid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
+        var i = 0;
+        foreach (var entry in items)
+        {
+            var host = StartPageData.HostOf(entry.Url) ?? entry.Url;
+            var card = new Button();
+            var stack = new Box(Orientation.Vertical, 2);
+            stack.PackStart(FaviconImage(host, 44), false, false, 0);
+            stack.PackStart(new Label(string.IsNullOrEmpty(entry.Title) ? host : entry.Title) { Halign = Align.Start, MaxWidthChars = 32, Ellipsize = Pango.EllipsizeMode.End }, false, false, 0);
+            stack.PackStart(new Label(host) { Halign = Align.Start }, false, false, 0);
+            stack.PackStart(new Label(footnote(entry)) { Halign = Align.Start }, false, false, 0);
+            card.Add(stack);
+            var e = entry;
+            card.Clicked += (_, _) => StartPageSearch(e.Url);
+            grid.Attach(card, i % 2, i / 2, 1, 1);
+            i++;
+        }
+        _startPageContent.PackStart(grid, false, false, 8);
+    }
+
+    private void BuildRecommendedSection()
+    {
+        _startPageContent.PackStart(SectionTitle("Rekomendasi"), false, false, 4);
+        foreach (var (title, host, url) in StartPageData.RecommendedSites)
+        {
+            var row = new Button();
+            var stack = new Box(Orientation.Horizontal, 8);
+            stack.PackStart(FaviconImage(host, 28), false, false, 0);
+            var texts = new Box(Orientation.Vertical, 0);
+            texts.PackStart(new Label(title) { Halign = Align.Start }, false, false, 0);
+            texts.PackStart(new Label(host) { Halign = Align.Start }, false, false, 0);
+            stack.PackStart(texts, true, true, 0);
+            row.Add(stack);
+            var u = url;
+            row.Clicked += (_, _) => StartPageSearch(u);
+            _startPageContent.PackStart(row, false, false, 2);
+        }
+    }
+
+    /// <summary>Ikon favicon via layanan Google s2 (port iOS FaviconView); gagal muat = globe.</summary>
+    private static Widget FaviconImage(string host, int size)
+    {
+        var box = new Box(Orientation.Horizontal, 0);
+        box.PackStart(new Label("🌐"), false, false, 0);
+        if (!string.IsNullOrEmpty(host))
+        {
+            var img = new Image();
+            box.PackStart(img, false, false, 0);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var bytes = await _faviconHttp.GetByteArrayAsync(StartPageData.FaviconUrl(host));
+                    var pixbuf = new Gdk.Pixbuf(bytes);
+                    Application.Invoke((_, _) =>
+                    {
+                        try { img.Pixbuf = pixbuf.ScaleSimple(size, size, Gdk.InterpType.Bilinear); } catch { }
+                    });
+                }
+                catch { }
+            });
+        }
+        return box;
+    }
+
+    private void ShowAddBookmarkDialog()
+    {
+        var dialog = new Dialog("Tambah favorit", this, DialogFlags.Modal);
+        dialog.SetDefaultSize(420, 220);
+        var content = (Box)dialog.ContentArea;
+        content.PackStart(new Label("Judul:") { Halign = Align.Start }, false, false, 4);
+        var titleEntry = new Entry();
+        content.PackStart(titleEntry, false, false, 4);
+        content.PackStart(new Label("URL:") { Halign = Align.Start }, false, false, 4);
+        var urlEntry = new Entry { Text = _activeBrowserTab?.IsStartPage == true ? "" : (_activeBrowserTab?.Url ?? "") };
+        content.PackStart(urlEntry, false, false, 4);
+        dialog.AddButton("Batal", ResponseType.Cancel);
+        dialog.AddButton("Simpan", ResponseType.Accept);
+        dialog.ShowAll();
+        if (dialog.Run() == (int)ResponseType.Accept)
+        {
+            var url = urlEntry.Text.Trim();
+            if (url.Length > 0)
+            {
+                if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) url = "https://" + url;
+                var s = MdmSettings.Load();
+                if (s.Bookmarks.Any(b => b.Url == url)) _statusLabel.Text = "Sudah ada di favorit.";
+                else
+                {
+                    s.Bookmarks.Add(new Mdm.Core.Bookmark(Guid.NewGuid().ToString(), string.IsNullOrWhiteSpace(titleEntry.Text) ? url : titleEntry.Text.Trim(), url));
+                    s.Save();
+                    BuildStartPage();
+                }
+            }
+        }
+        dialog.Destroy();
+    }
+
+    // --- Daftar bacaan (dialog penuh, port iOS ReadingListView) ---
+    private void ShowReadingListDialog()
+    {
+        var dialog = new Dialog("Daftar Bacaan", this, DialogFlags.Modal);
+        dialog.SetDefaultSize(560, 480);
+        var content = (Box)dialog.ContentArea;
+        var scroll = new ScrolledWindow { Hexpand = true, Vexpand = true };
+        var list = new Box(Orientation.Vertical, 4);
+        scroll.Add(list);
+        var top = new Box(Orientation.Horizontal, 8);
+        var addBtn = new Button("＋ Simpan halaman ini");
+        addBtn.Clicked += (_, _) =>
+        {
+            var url = _activeBrowserTab?.Url;
+            if (string.IsNullOrWhiteSpace(url) || _activeBrowserTab?.IsStartPage == true)
+            {
+                _statusLabel.Text = "Buka dulu halaman web untuk disimpan ke daftar bacaan.";
+                return;
+            }
+            if (ReadingListStore.Add(_activeBrowserTab!.Title, url)) { _statusLabel.Text = "Disimpan ke daftar bacaan."; RefreshReadingDialog(dialog, list); }
+            else _statusLabel.Text = "Sudah ada di daftar bacaan.";
+        };
+        top.PackStart(addBtn, false, false, 0);
+        var clearBtn = new Button("Hapus yang sudah dibaca");
+        clearBtn.Clicked += (_, _) => { ReadingListStore.ClearRead(); RefreshReadingDialog(dialog, list); };
+        top.PackStart(clearBtn, false, false, 0);
+        content.PackStart(top, false, false, 8);
+        content.PackStart(scroll, true, true, 0);
+        dialog.AddButton("Tutup", ResponseType.Close);
+        dialog.ShowAll();
+        RefreshReadingDialog(dialog, list);
+        dialog.Run();
+        dialog.Destroy();
+        if (_activeBrowserTab?.IsStartPage == true) BuildStartPage();
+    }
+
+    private void RefreshReadingDialog(Dialog dialog, Box list)
+    {
+        foreach (var child in list.Children.ToArray()) list.Remove(child);
+        var items = ReadingListStore.Load().OrderByDescending(i => i.Date).ToList();
+        if (items.Count == 0)
+        {
+            list.PackStart(new Label("Daftar bacaan kosong.") { Halign = Align.Start }, false, false, 0);
+            list.ShowAll();
+            return;
+        }
+        foreach (var item in items)
+        {
+            var row = new Box(Orientation.Horizontal, 8);
+            var openBtn = new Button((string.IsNullOrEmpty(item.Title) ? item.Url : item.Title) + (item.Read ? " ✓" : ""));
+            var it = item;
+            openBtn.Clicked += (_, _) =>
+            {
+                ReadingListStore.MarkRead(it.Id, true);
+                dialog.Respond(ResponseType.Close);
+                StartPageSearch(it.Url);
+            };
+            row.PackStart(openBtn, true, true, 0);
+            var readBtn = new Button(item.Read ? "Belum dibaca" : "Sudah dibaca");
+            readBtn.Clicked += (_, _) => { ReadingListStore.MarkRead(it.Id, !it.Read); RefreshReadingDialog(dialog, list); };
+            row.PackStart(readBtn, false, false, 0);
+            var delBtn = new Button("🗑");
+            delBtn.Clicked += (_, _) => { ReadingListStore.Remove(it.Id); RefreshReadingDialog(dialog, list); };
+            row.PackStart(delBtn, false, false, 0);
+            list.PackStart(row, false, false, 0);
+        }
+        list.ShowAll();
+    }
+
+    /// <summary>API Tester (port iOS ApiTesterView, Batch C): dialog daftar
+    /// request + editor + kirim + respons. Secret di SecretStore, bukan JSON.</summary>
+    private void ShowApiTester()
+    {
+        var store = new ApiTesterStore();
+        var dialog = new Dialog("API Tester", this, DialogFlags.Modal);
+        dialog.SetDefaultSize(900, 650);
+        var content = (Box)dialog.ContentArea;
+        var paned = new Paned(Orientation.Horizontal);
+        var left = new Box(Orientation.Vertical, 8) { Margin = 8 };
+        var listBox = new ListBox();
+        left.PackStart(new Label("Request tersimpan") { Halign = Align.Start }, false, false, 0);
+        left.PackStart(listBox, true, true, 0);
+        var newBtn = new Button("＋ Baru");
+        var delBtn = new Button("Hapus");
+        left.PackStart(newBtn, false, false, 0);
+        left.PackStart(delBtn, false, false, 0);
+        paned.Pack1(left, false, true);
+
+        var right = new Box(Orientation.Vertical, 6) { Margin = 8 };
+        var nameEntry = new Entry();
+        var methodBox = new ComboBoxText();
+        foreach (var m in Enum.GetNames<ApiMethod>()) methodBox.AppendText(m);
+        methodBox.Active = 0;
+        var urlEntry = new Entry();
+        var queryView = new TextView { HeightRequest = 64 };
+        var headerView = new TextView { HeightRequest = 64 };
+        var authBox = new ComboBoxText();
+        foreach (var k in new[] { "None", "Basic", "Bearer", "API Key" }) authBox.AppendText(k);
+        authBox.Active = 0;
+        var authUser = new Entry();
+        var authPass = new Entry { Visibility = false };
+        var authToken = new Entry { Visibility = false };
+        var authHeaderName = new Entry { Text = "X-API-Key" };
+        var authKey = new Entry { Visibility = false };
+        var authBox2 = new Box(Orientation.Vertical, 4);
+        var bodyKindBox = new ComboBoxText();
+        foreach (var k in new[] { "JSON", "Text", "Form" }) bodyKindBox.AppendText(k);
+        bodyKindBox.Active = 0;
+        var bodyView = new TextView { HeightRequest = 100 };
+        var cookiesCheck = new CheckButton("Pakai cookie (sesi bersama)") { Active = true };
+        var statusLabel = new Label("") { Halign = Align.Start, Wrap = true };
+        var respView = new TextView { HeightRequest = 180, Editable = false };
+
+        ApiRequest? current = null;
+        void RefreshAuthFields()
+        {
+            foreach (var c in authBox2.Children.ToArray()) authBox2.Remove(c);
+            var kind = (ApiAuthKind)authBox.Active;
+            if (kind == ApiAuthKind.Basic)
+            {
+                authBox2.PackStart(new Label("Username") { Halign = Align.Start }, false, false, 0);
+                authBox2.PackStart(authUser, false, false, 0);
+                authBox2.PackStart(new Label("Password (disimpan terenkripsi)") { Halign = Align.Start }, false, false, 0);
+                authBox2.PackStart(authPass, false, false, 0);
+            }
+            else if (kind == ApiAuthKind.Bearer)
+            {
+                authBox2.PackStart(new Label("Token (disimpan terenkripsi)") { Halign = Align.Start }, false, false, 0);
+                authBox2.PackStart(authToken, false, false, 0);
+            }
+            else if (kind == ApiAuthKind.ApiKey)
+            {
+                authBox2.PackStart(new Label("Nama header") { Halign = Align.Start }, false, false, 0);
+                authBox2.PackStart(authHeaderName, false, false, 0);
+                authBox2.PackStart(new Label("Kunci (disimpan terenkripsi)") { Halign = Align.Start }, false, false, 0);
+                authBox2.PackStart(authKey, false, false, 0);
+            }
+            authBox2.ShowAll();
+        }
+        authBox.Changed += (_, _) => RefreshAuthFields();
+
+        void RefreshList()
+        {
+            foreach (var c in listBox.Children.ToArray()) listBox.Remove(c);
+            foreach (var r in store.Load())
+            {
+                var row = new ListBoxRow();
+                row.Add(new Label($"{r.Method.ToString().ToUpperInvariant()} {r.Name}" +
+                    (r.LastResponse is { } lr ? $"  —  {lr.StatusText}" : "")) { Halign = Align.Start, Margin = 4 });
+                row.Data["req"] = r;
+                listBox.Add(row);
+            }
+            listBox.ShowAll();
+        }
+        void LoadRequest(ApiRequest r)
+        {
+            current = r;
+            nameEntry.Text = r.Name;
+            methodBox.Active = (int)r.Method;
+            urlEntry.Text = r.Url;
+            queryView.Buffer.Text = string.Join("\n", r.Query.Where(p => p.Key.Length > 0).Select(p => $"{p.Key}= {p.Value}"));
+            headerView.Buffer.Text = string.Join("\n", r.Headers.Where(p => p.Key.Length > 0).Select(p => $"{p.Key}: {p.Value}"));
+            authBox.Active = (int)r.Auth.Kind;
+            authUser.Text = r.Auth.Username;
+            authPass.Text = r.Auth.Password;
+            authToken.Text = r.Auth.Token;
+            authHeaderName.Text = r.Auth.HeaderName;
+            authKey.Text = r.Auth.Key;
+            bodyKindBox.Active = (int)r.BodyKind;
+            bodyView.Buffer.Text = r.Body;
+            cookiesCheck.Active = r.CookiesEnabled;
+            statusLabel.Text = r.LastResponse is { } lr
+                ? $"Terakhir: {lr.StatusText} • {lr.DurationMs} ms • {AiToolFiles.FormatBytes(lr.Size)}"
+                : "Belum pernah dikirim.";
+            respView.Buffer.Text = r.LastResponse?.Body ?? "";
+            RefreshAuthFields();
+        }
+        listBox.RowSelected += (_, e) =>
+        {
+            if (e.Row?.Data["req"] is ApiRequest r) LoadRequest(r);
+        };
+        newBtn.Clicked += (_, _) =>
+        {
+            var req = ApiRequest.Fresh(store.NextNumber());
+            store.Upsert(req);
+            RefreshList();
+            LoadRequest(req);
+        };
+        delBtn.Clicked += (_, _) =>
+        {
+            if (current == null) return;
+            store.Remove(current.Id);
+            current = null;
+            RefreshList();
+        };
+
+        List<ApiKeyValue> ParsePairs(string text, string sep)
+        {
+            var list = new List<ApiKeyValue>();
+            foreach (var line in text.Split('\n'))
+            {
+                var idx = line.IndexOf(sep, StringComparison.Ordinal);
+                if (idx <= 0) continue;
+                var key = line[..idx].Trim();
+                var value = line[(idx + sep.Length)..].Trim();
+                if (key.Length == 0) continue;
+                list.Add(new ApiKeyValue(Guid.NewGuid().ToString(), true, key, value));
+            }
+            return list;
+        }
+        void SaveCurrent()
+        {
+            if (current == null) return;
+            var r = current;
+            r.Name = nameEntry.Text.Trim();
+            if (string.IsNullOrEmpty(r.Name)) r.Name = "New Request";
+            r.Method = (ApiMethod)methodBox.Active;
+            r.Url = urlEntry.Text.Trim();
+            r.Query = ParsePairs(queryView.Buffer.Text, "=");
+            r.Headers = ParsePairs(headerView.Buffer.Text, ":");
+            r.Auth.Kind = (ApiAuthKind)authBox.Active;
+            r.Auth.Username = authUser.Text;
+            r.Auth.Password = authPass.Text;
+            r.Auth.Token = authToken.Text;
+            r.Auth.HeaderName = authHeaderName.Text.Trim();
+            if (string.IsNullOrEmpty(r.Auth.HeaderName)) r.Auth.HeaderName = "X-API-Key";
+            r.Auth.Key = authKey.Text;
+            r.BodyKind = (ApiBodyKind)bodyKindBox.Active;
+            r.Body = bodyView.Buffer.Text;
+            r.CookiesEnabled = cookiesCheck.Active;
+            store.Upsert(r);
+        }
+        var saveBtn = new Button("Simpan");
+        saveBtn.Clicked += (_, _) => { SaveCurrent(); RefreshList(); statusLabel.Text = "Tersimpan."; };
+        var sendBtn = new Button("Kirim");
+        sendBtn.Clicked += (_, _) =>
+        {
+            if (current == null) { statusLabel.Text = "Buat request dulu (＋ Baru)."; return; }
+            SaveCurrent();
+            var req = current;
+            statusLabel.Text = "Mengirim…";
+            respView.Buffer.Text = "";
+            _ = Task.Run(() =>
+            {
+                var resp = ApiTesterSender.SendAsync(req, store).GetAwaiter().GetResult();
+                Application.Invoke((_, _) =>
+                {
+                    statusLabel.Text = $"Respons: {resp.StatusText} • {resp.DurationMs} ms • {AiToolFiles.FormatBytes(resp.Size)}";
+                    var headers = resp.Headers.Count > 0
+                        ? string.Join("\n", resp.Headers.Select(h => $"{h.Key}: {h.Value}")) + "\n\n"
+                        : "";
+                    respView.Buffer.Text = resp.Error != null ? "Error: " + resp.Error : headers + resp.BodyText;
+                    RefreshList();
+                });
+            });
+        };
+
+        right.PackStart(new Label("Nama") { Halign = Align.Start }, false, false, 0);
+        right.PackStart(nameEntry, false, false, 0);
+        right.PackStart(new Label("Method + URL") { Halign = Align.Start }, false, false, 0);
+        var methodRow = new Box(Orientation.Horizontal, 8);
+        methodRow.PackStart(methodBox, false, false, 0);
+        methodRow.PackStart(urlEntry, true, true, 0);
+        right.PackStart(methodRow, false, false, 0);
+        right.PackStart(new Label("Query (key = value, satu per baris)") { Halign = Align.Start }, false, false, 0);
+        right.PackStart(queryView, false, false, 0);
+        right.PackStart(new Label("Header (key: value, satu per baris)") { Halign = Align.Start }, false, false, 0);
+        right.PackStart(headerView, false, false, 0);
+        right.PackStart(new Label("Auth") { Halign = Align.Start }, false, false, 0);
+        right.PackStart(authBox, false, false, 0);
+        right.PackStart(authBox2, false, false, 0);
+        right.PackStart(new Label("Body") { Halign = Align.Start }, false, false, 0);
+        right.PackStart(bodyKindBox, false, false, 0);
+        right.PackStart(bodyView, false, false, 0);
+        right.PackStart(cookiesCheck, false, false, 0);
+        var btnRow = new Box(Orientation.Horizontal, 8);
+        btnRow.PackStart(saveBtn, false, false, 0);
+        btnRow.PackStart(sendBtn, false, false, 0);
+        right.PackStart(btnRow, false, false, 0);
+        right.PackStart(statusLabel, false, false, 0);
+        right.PackStart(new Label("Respons") { Halign = Align.Start }, false, false, 0);
+        right.PackStart(respView, false, false, 0);
+        var rightScroll = new ScrolledWindow { Hexpand = true, Vexpand = true };
+        rightScroll.Add(right);
+        paned.Pack2(rightScroll, true, true);
+        paned.Position = 260;
+        content.PackStart(paned, true, true, 0);
+        dialog.AddButton("Tutup", ResponseType.Close);
+        dialog.ShowAll();
+        RefreshList();
+        RefreshAuthFields();
+        dialog.Run();
+        dialog.Destroy();
+    }
+
+    /// <summary>Proxy &amp; DNS (Batch C, port iOS Models.swift). Proxy
+    /// diterapkan saat CEF start — simpan lalu restart aplikasi. DNS
+    /// kustom hanya tersimpan (CEF memakai DNS sistem).</summary>
+    private void ShowProxyDialog()
+    {
+        var dialog = new Dialog("Proxy & DNS", this, DialogFlags.Modal);
+        dialog.SetDefaultSize(480, 520);
+        var content = (Box)dialog.ContentArea;
+        var root = new Box(Orientation.Vertical, 6) { Margin = 16 };
+        var proxy = MdmSettings.Load().Proxy.Clone();
+        var enableCheck = new CheckButton("Pakai proxy") { Active = proxy.Enabled };
+        root.PackStart(enableCheck, false, false, 0);
+        root.PackStart(new Label("Host proxy") { Halign = Align.Start }, false, false, 0);
+        var hostEntry = new Entry { Text = proxy.Host };
+        root.PackStart(hostEntry, false, false, 0);
+        root.PackStart(new Label("Port") { Halign = Align.Start }, false, false, 0);
+        var portEntry = new Entry { Text = proxy.Port.ToString() };
+        root.PackStart(portEntry, false, false, 0);
+        root.PackStart(new Label("Jenis") { Halign = Align.Start }, false, false, 0);
+        var typeBox = new ComboBoxText();
+        typeBox.AppendText("HTTP");
+        typeBox.AppendText("SOCKS5");
+        typeBox.Active = (int)proxy.Type;
+        root.PackStart(typeBox, false, false, 0);
+        root.PackStart(new Label("DNS kustom (pisah koma, mis. 1.1.1.1, 8.8.8.8)") { Halign = Align.Start }, false, false, 0);
+        var dnsEntry = new Entry { Text = proxy.CustomDns };
+        root.PackStart(dnsEntry, false, false, 0);
+        root.PackStart(new Label("Proxy diterapkan saat browser (CEF) dinyalakan — simpan lalu restart aplikasi agar berlaku.") { Halign = Align.Start, Wrap = true }, false, false, 0);
+        root.PackStart(new Label("DNS kustom hanya tersimpan di perangkat; browser memakai DNS sistem dan tidak bisa di-override per aplikasi.") { Halign = Align.Start, Wrap = true }, false, false, 0);
+        var statusLabel = new Label("") { Halign = Align.Start, Wrap = true };
+        root.PackStart(statusLabel, false, false, 0);
+        var saveBtn = new Button("Simpan");
+        saveBtn.Clicked += (_, _) =>
+        {
+            if (!int.TryParse(portEntry.Text.Trim(), out var port) || port <= 0 || port > 65535)
+            {
+                statusLabel.Text = "Port harus angka 1–65535.";
+                return;
+            }
+            var s = MdmSettings.Load();
+            s.Proxy.Enabled = enableCheck.Active;
+            s.Proxy.Host = hostEntry.Text.Trim();
+            s.Proxy.Port = port;
+            s.Proxy.Type = (ProxyType)typeBox.Active;
+            s.Proxy.CustomDns = dnsEntry.Text.Trim();
+            s.Save();
+            statusLabel.Text = s.Proxy.ProxyServerArg == null
+                ? "Tersimpan. Proxy mati (tidak diaktifkan / host kosong)."
+                : "Tersimpan. Proxy " + s.Proxy.ProxyServerArg + " berlaku setelah restart aplikasi.";
+        };
+        root.PackStart(saveBtn, false, false, 0);
+        content.PackStart(root, true, true, 0);
+        dialog.AddButton("Tutup", ResponseType.Close);
+        dialog.ShowAll();
+        dialog.Run();
+        dialog.Destroy();
     }
 
     private void DownloadVideo()
@@ -1509,6 +2587,30 @@ public sealed class MainWindow : Window
             _statusLabel.Text = count == 0 ? "Tidak ada file sementara yatim." : $"Dibersihkan {count} file ({DownloadEngine.FormatBytes(freed)}).";
         };
         content.PackStart(cleanBtn, false, false, 4);
+        // v0.7.0: mesin pencari + seksi halaman awal (port iOS SearchEngine + StartPageSectionConfig).
+        content.PackStart(new Label("Mesin pencari halaman awal:") { Halign = Align.Start }, false, false, 4);
+        var engineBox = new ComboBoxText();
+        foreach (var engine in SearchEngine.All) engineBox.AppendText(engine);
+        engineBox.Active = Math.Max(0, Array.IndexOf(SearchEngine.All, settings.SearchEngine));
+        content.PackStart(engineBox, false, false, 4);
+        content.PackStart(new Label("Seksi halaman awal:") { Halign = Align.Start }, false, false, 4);
+        var sectionChecks = new List<(string Id, CheckButton Check)>();
+        foreach (var section in settings.StartPageSections)
+        {
+            var title = StartPageSections.Titles.TryGetValue(section.Id, out var t) ? t : section.Id;
+            var check = new CheckButton(title) { Active = section.Visible };
+            sectionChecks.Add((section.Id, check));
+            content.PackStart(check, false, false, 2);
+        }
+        var clearBrowserHistoryBtn = new Button($"Hapus riwayat browser ({BrowserHistoryStore.Load().Count})");
+        clearBrowserHistoryBtn.Clicked += (_, _) =>
+        {
+            BrowserHistoryStore.Clear();
+            clearBrowserHistoryBtn.Label = "Hapus riwayat browser (0)";
+            clearBrowserHistoryBtn.Sensitive = false;
+            _statusLabel.Text = "Riwayat browser dihapus.";
+        };
+        content.PackStart(clearBrowserHistoryBtn, false, false, 4);
         dialog.AddButton("Batal", ResponseType.Cancel);
         dialog.AddButton("Simpan", ResponseType.Accept);
         dialog.ShowAll();
@@ -1519,6 +2621,12 @@ public sealed class MainWindow : Window
             settings.SchedulerEnabled = schedCheck.Active;
             if (TimeSpan.TryParse(schedStart.Text.Trim(), out var st)) settings.SchedulerStart = st.ToString(@"hh\:mm");
             if (TimeSpan.TryParse(schedEnd.Text.Trim(), out var en)) settings.SchedulerEnd = en.ToString(@"hh\:mm");
+            settings.SearchEngine = engineBox.ActiveText ?? "Google";
+            foreach (var (id, check) in sectionChecks)
+            {
+                var idx = settings.StartPageSections.FindIndex(x => x.Id == id);
+                if (idx >= 0) settings.StartPageSections[idx] = settings.StartPageSections[idx] with { Visible = check.Active };
+            }
             settings.Save();
             _downloads.Scheduler = DownloadScheduler.FromSettings(settings);
             _statusLabel.Text = "Pengaturan disimpan.";
@@ -1660,6 +2768,52 @@ public sealed class MainWindow : Window
             : "Kata sandi diisi untuk " + site + ".";
     }
 
+    private void ShowDevTools()
+    {
+        var dialog = new DevToolsDialog(this, () => _activeBrowserTab, js => ActiveBrowserView.EvalAsync(js));
+        dialog.Run();
+        dialog.Destroy();
+    }
+
+    /// <summary>Jendela host popup DevTools Chromium (F12) — CEF membuat browser DevTools sebagai child native di dalamnya.</summary>
+    private Window? _devToolsWindow;
+
+    /// <summary>F12 ala Chrome: buka/tutup DevTools Chromium asli di jendelanya sendiri (bukan DevTools kustom MDM).</summary>
+    private void ToggleDevTools()
+    {
+        var tab = _activeBrowserTab;
+        if (tab == null) return;
+        if (_devToolsWindow != null)
+        {
+            tab.View.CloseDevTools();
+            _devToolsWindow.Destroy();
+            _devToolsWindow = null;
+            return;
+        }
+        var win = new Window("DevTools — " + tab.Title);
+        win.SetDefaultSize(1000, 700);
+        win.DeleteEvent += (_, _) =>
+        {
+            try { tab.View.CloseDevTools(); } catch { /* tab sudah ditutup — abaikan */ }
+            _devToolsWindow = null;
+        };
+        win.Show();
+        // Show() me-realize jendela → Window.Handle (XID) sudah valid untuk SetAsPopup.
+        tab.View.ShowDevTools(win.Window.Handle);
+        _devToolsWindow = win;
+    }
+
+    private void ShowInterceptRules()
+    {
+        var dialog = new InterceptRulesDialog(this, _interceptRules, () =>
+        {
+            var tab = _activeBrowserTab;
+            if (tab != null) _ = tab.View.EvalAsync(_interceptRules.BuildPushScript());
+        });
+        dialog.Run();
+        dialog.Destroy();
+    }
+
     private void ShowForensics()
     {
         var url = _addressEntry.Text.Trim();
@@ -1670,9 +2824,141 @@ public sealed class MainWindow : Window
         foreach (var t in _browserTabs) t.View.RefreshInjectionScript();
     }
 
+    /// <summary>v0.7.0 Batch D: tampilkan dialog breakpoint berikutnya
+    /// (satu sekali jalan). Resolve dieval di tab asal request.</summary>
+    private void ShowNextBreakpoint()
+    {
+        if (_bpDialogOpen || _bpQueue.Count == 0) return;
+        var (scope, ev) = _bpQueue.Dequeue();
+        var bpId = ev.Detail["bpId"]?.GetValue<string>() ?? "";
+        var tab = _browserTabs.FirstOrDefault(t => t.Id.ToString() == scope);
+        if (tab == null || bpId.Length == 0)
+        {
+            // Tab sudah ditutup — JS auto-lanjut sendiri setelah 60 dtk.
+            ShowNextBreakpoint();
+            return;
+        }
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (ev.Detail["reqHeaders"] is JsonObject reqH)
+        {
+            foreach (var kv in reqH) headers[kv.Key] = kv.Value?.GetValue<string>() ?? "";
+        }
+        var body = ev.Detail["reqBody"]?.GetValue<string>() ?? "";
+        _bpDialogOpen = true;
+        var dialog = new BreakpointDialog(this,
+            ev.Detail["message"]?.GetValue<string>() ?? "Breakpoint",
+            ev.Method, ev.Url, headers, body,
+            (action, newUrl, newHeaders, newBody) =>
+                _ = tab.View.EvalAsync(
+                    InterceptRuleStore.BuildResolveScript(bpId, action, newUrl, newHeaders, newBody)));
+        dialog.Run();
+        dialog.Destroy();
+        _bpDialogOpen = false;
+        ShowNextBreakpoint();
+    }
+
+    /// <summary>
+    /// Backup &amp; Restore (Batch E v0.7.0, port iOS BackupRestoreView):
+    /// satu file .tgz terenkripsi passphrase berisi semua data app +
+    /// file unduhan. Restore SELALU minta passphrase untuk backup
+    /// terenkripsi; .tgz polos lama tetap bisa di-restore.
+    /// </summary>
+    private void ShowBackupRestore()
+    {
+        var dialog = new Dialog("Backup & Restore", this, DialogFlags.Modal);
+        dialog.SetDefaultSize(520, 420);
+        var content = (Box)dialog.ContentArea;
+        var box = new Box(Orientation.Vertical, 6) { Margin = 16 };
+        content.PackStart(box, true, true, 0);
+        box.PackStart(new Label("Satu file .tgz berisi semua data app (pengaturan, riwayat, daftar baca, tab, chat AI, request API, aturan intercept, kata sandi) + file unduhan. Seluruh file dienkripsi passphrase — tanpa passphrase, file tidak bisa dibuka sama sekali.") { Halign = Align.Start, Wrap = true }, false, false, 0);
+        box.PackStart(new Label("Passphrase") { Halign = Align.Start }, false, false, 0);
+        var passEntry = new Entry { Visibility = false };
+        box.PackStart(passEntry, false, false, 0);
+        box.PackStart(new Label("Ulangi passphrase (untuk backup baru)") { Halign = Align.Start }, false, false, 0);
+        var confirmEntry = new Entry { Visibility = false };
+        box.PackStart(confirmEntry, false, false, 0);
+        var includeCheck = new CheckButton("Sertakan file unduhan (folder Downloads)") { Active = true };
+        box.PackStart(includeCheck, false, false, 0);
+        var statusLabel = new Label("") { Halign = Align.Start, Wrap = true };
+        var backupBtn = new Button("Buat backup…");
+        backupBtn.Clicked += (_, _) =>
+        {
+            var pass = passEntry.Text;
+            if (pass.Length == 0) { statusLabel.Text = "Isi dulu passphrase-nya."; return; }
+            if (pass != confirmEntry.Text) { statusLabel.Text = "Passphrase tidak sama dengan ulangannya."; return; }
+            var chooser = new FileChooserDialog("Simpan backup", dialog, FileChooserAction.Save,
+                "Batal", ResponseType.Cancel, "Simpan", ResponseType.Accept);
+            chooser.CurrentName = "MDM-Backup-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".tgz";
+            if (chooser.Run() != (int)ResponseType.Accept) { chooser.Destroy(); return; }
+            var path = chooser.Filename;
+            chooser.Destroy();
+            try
+            {
+                var tabs = _browserTabs
+                    .Where(t => !t.IsStartPage && !t.IsIncognito && !string.IsNullOrEmpty(t.Url) && t.Url != "about:blank")
+                    .Select(t => new BackupTab(t.Id.ToString(), t.Title, t.Url, t.GroupId))
+                    .ToList();
+                var input = DesktopBackup.Collect("linux", tabs, includeCheck.Active, pass);
+                var summary = BackupEngine.CreateBackup(input, path);
+                statusLabel.Text = $"Backup tersimpan: {summary.FileName} ({FormatBytes(summary.TotalBytes)}) — " +
+                    $"{summary.JsonFileCount} file JSON, {summary.DownloadsFileCount} file unduhan " +
+                    $"({FormatBytes(summary.DownloadsBytes)}), {summary.LoginCount} login, {summary.SecretCount} secret.";
+            }
+            catch (BackupException ex)
+            {
+                statusLabel.Text = "Gagal membuat backup: " + ex.Message;
+            }
+            catch (Exception ex)
+            {
+                statusLabel.Text = "Gagal membuat backup: " + ex.Message;
+            }
+        };
+        box.PackStart(backupBtn, false, false, 0);
+        var restoreBtn = new Button("Pulihkan backup…");
+        restoreBtn.Clicked += (_, _) =>
+        {
+            var chooser = new FileChooserDialog("Pilih file backup", dialog, FileChooserAction.Open,
+                "Batal", ResponseType.Cancel, "Pilih", ResponseType.Accept);
+            if (chooser.Run() != (int)ResponseType.Accept) { chooser.Destroy(); return; }
+            var path = chooser.Filename;
+            chooser.Destroy();
+            try
+            {
+                var pass = passEntry.Text;
+                using var data = BackupEngine.RestoreBackup(path, string.IsNullOrEmpty(pass) ? null : pass);
+                var summary = DesktopBackup.Apply(data);
+                statusLabel.Text = $"Backup dipulihkan: {summary.JsonRestored} file JSON, " +
+                    $"{summary.DownloadsRestored} file unduhan, {summary.LoginsRestored} login, " +
+                    $"{summary.SecretsRestored} secret" + (summary.HadVault ? " (vault terbuka)." : " (tanpa vault).");
+                foreach (var t in summary.RestoredTabs) NewTab(t.Url, groupId: t.GroupId);
+            }
+            catch (BackupException ex)
+            {
+                statusLabel.Text = "Gagal memulihkan backup: " + ex.Message;
+            }
+            catch (Exception ex)
+            {
+                statusLabel.Text = "Gagal memulihkan backup: " + ex.Message;
+            }
+        };
+        box.PackStart(restoreBtn, false, false, 0);
+        box.PackStart(statusLabel, false, false, 0);
+        dialog.AddButton("Tutup", ResponseType.Close);
+        dialog.ShowAll();
+        dialog.Run();
+        dialog.Destroy();
+    }
+
+    private static string FormatBytes(long bytes) => bytes switch
+    {
+        < 1024 => bytes + " B",
+        < 1024 * 1024 => $"{bytes / 1024.0:F1} KB",
+        _ => $"{bytes / 1024.0 / 1024.0:F1} MB",
+    };
+
     private void ShowFileSharing()
     {
-        var dialog = new FileSharingDialog(this);
+        var dialog = new FileSharingDialog(this, new DownloadManagerRemoteControl(_downloads));
         dialog.Run();
         dialog.Destroy();
     }
@@ -1885,62 +3171,170 @@ public sealed class MainWindow : Window
     }
 
     /// <summary>Alat mode agen (v0.6.0): hanya baca + antre/jeda/lanjut unduhan.</summary>
-    private List<AiTool> BuildAiTools()
+    /// <summary>Alat mode agen (v0.7.0 Batch B): 26 alat, port iOS AgentTool.all.</summary>
+    private List<AiTool> BuildAiTools() => AiToolsFactory.Build(new LinuxAiToolContext(this)).ToList();
+
+    /// <summary>
+    /// Konteks 26 alat agen untuk Linux (v0.7.0 Batch B): tab + CEF dari
+    /// MainWindow, unduhan dari DownloadManager. Cookie dibaca lewat
+    /// document.cookie (hanya nama — nilai tidak pernah dibaca; cookie
+    /// HttpOnly tidak terlihat dari JavaScript). API Tester belum ada
+    /// (Batch C) — alat API melaporkan belum tersedia.
+    /// </summary>
+    private sealed class LinuxAiToolContext(MainWindow window) : IAiToolContext
     {
-        return new List<AiTool>
+        public string DocumentsDir => DownloadPaths.AppDataFolder;
+        public string Version => MdmVersion.Current;
+
+        private T RunOnUi<T>(Func<T> f)
         {
-            new("page_info", "Info halaman browser saat ini (URL + judul).", _ =>
-                Task.FromResult("Halaman saat ini: " + (_activeBrowserTab?.Url ?? "(tidak ada)") + " — " + (_activeBrowserTab?.Title ?? ""))),
-            new("list_downloads", "Daftar unduhan (judul + status). Argumen: filter (opsional: active/queued/completed/failed).", args =>
+            var done = new ManualResetEventSlim(false);
+            T? result = default;
+            Gtk.Application.Invoke(delegate
             {
-                var filter = args.TryGetValue("filter", out var f) ? f : "";
-                var jobs = _downloads.Jobs.Where(j => filter switch
-                {
-                    "active" => j.Status == DownloadStatus.Downloading,
-                    "queued" => j.Status == DownloadStatus.Queued,
-                    "completed" => j.Status == DownloadStatus.Completed,
-                    "failed" => j.Status == DownloadStatus.Failed,
-                    _ => true,
-                }).ToList();
-                return Task.FromResult(jobs.Count == 0
-                    ? "Tidak ada unduhan."
-                    : string.Join("\n", jobs.Select(j => $"{j.Title} — {j.Status} ({(int)(j.Progress * 100)}%)")));
-            }),
-            new("pause_download", "Jeda unduhan yang judulnya mengandung teks argumen 'title'.", args =>
+                try { result = f(); } catch { }
+                done.Set();
+            });
+            done.Wait(TimeSpan.FromSeconds(10));
+            return result!;
+        }
+
+        public IReadOnlyList<AiDownloadInfo> Downloads =>
+            window._downloads.Jobs.Select(j =>
+                new AiDownloadInfo(j.Id, j.Title, j.Status.ToString(), j.Progress, j.Received, j.Size, j.Url)).ToList();
+
+        public IReadOnlyList<AiTabInfo> Tabs =>
+            RunOnUi(() => window._browserTabs.Select(t =>
+                new AiTabInfo(t.Id.ToString(), t.Title, t.Url,
+                    t == window._activeBrowserTab, t.IsIncognito)).ToList());
+
+        public IReadOnlyList<AiBookmarkInfo> Bookmarks =>
+            MdmSettings.Load().Bookmarks.Select(b => new AiBookmarkInfo(b.Title, b.Url)).ToList();
+
+        public IReadOnlyList<AiHistoryInfo> BrowserHistory =>
+            BrowserHistoryStore.Load().Select(e => new AiHistoryInfo(e.Title, e.Url)).ToList();
+
+        public IApiTester? ApiTester => new ApiTesterToolAdapter(new ApiTesterStore());
+
+        public string ManageDownload(AiDownloadInfo job, string action)
+        {
+            var target = window._downloads.Jobs.FirstOrDefault(j => j.Id == job.Id);
+            if (target == null) return "Download tidak ditemukan: " + job.Title + ".";
+            switch (action)
             {
-                var q = args.TryGetValue("title", out var t) ? t : "";
-                var job = _downloads.Jobs.FirstOrDefault(j => j.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
-                if (job == null) return Task.FromResult($"Tidak ada unduhan dengan judul mengandung '{q}'.");
-                _downloads.Pause(job);
-                return Task.FromResult("Dijeda: " + job.Title);
-            }),
-            new("resume_download", "Lanjutkan unduhan yang judulnya mengandung teks argumen 'title'.", args =>
+                case "start":
+                case "retry":
+                    window._downloads.Resume(target);
+                    return job.Title + ": Queued.";
+                case "pause":
+                    window._downloads.Pause(target);
+                    return "Dijeda: " + job.Title;
+                case "remove":
+                    window._downloads.RemoveFromList(target);
+                    return "Download " + job.Title + " dihapus dari daftar (file-nya tetap ada).";
+                default:
+                    return "Aksi tidak dikenal: " + action + ".";
+            }
+        }
+
+        public string AddDownload(string url, string? fileName)
+        {
+            var settings = MdmSettings.Load();
+            var result = LinkResolver.ResolveLinkAsync(url, settings.TeraboxNdus, settings.CobaltInstance)
+                .GetAwaiter().GetResult();
+            var c = result.Candidates.FirstOrDefault();
+            if (c == null) return "Tidak ada media yang bisa diunduh dari link itu.";
+            var job = window._downloads.Enqueue(fileName ?? c.Title, c.Url, c.Ext, c.Size,
+                LinkResolver.PlatformLabel(result.Platform), c.Quality);
+            return $"Diantre: {job.Title} ({LinkResolver.PlatformLabel(result.Platform)})";
+        }
+
+        public string OpenUrl(string url)
+        {
+            RunOnUi(() => { window.NewTab(url); return true; });
+            return "Dibuka di tab baru: " + url;
+        }
+
+        public string CloseTab(string tabId)
+        {
+            var title = RunOnUi(() =>
             {
-                var q = args.TryGetValue("title", out var t) ? t : "";
-                var job = _downloads.Jobs.FirstOrDefault(j => j.Title.Contains(q, StringComparison.OrdinalIgnoreCase));
-                if (job == null) return Task.FromResult($"Tidak ada unduhan dengan judul mengandung '{q}'.");
-                _downloads.Resume(job);
-                return Task.FromResult("Dilanjutkan: " + job.Title);
-            }),
-            new("enqueue_link", "Antre unduhan dari link (argumen 'url'): resolve lalu antre kandidat pertama.", async args =>
+                var tab = window._browserTabs.FirstOrDefault(t => t.Id.ToString() == tabId);
+                if (tab == null) return null;
+                window.CloseTab(tab);
+                return tab.Title;
+            });
+            return title == null ? "Tab tidak ditemukan: " + tabId + "." : "Tab ditutup: " + title + ".";
+        }
+
+        public string SwitchTab(string tabId)
+        {
+            var title = RunOnUi(() =>
             {
-                var url = args.TryGetValue("url", out var u) ? u : "";
-                if (string.IsNullOrWhiteSpace(url)) return "Argumen 'url' kosong.";
-                try
-                {
-                    var settings = MdmSettings.Load();
-                    var result = await LinkResolver.ResolveLinkAsync(url, settings.TeraboxNdus, settings.CobaltInstance);
-                    var c = result.Candidates.FirstOrDefault();
-                    if (c == null) return "Tidak ada media yang bisa diunduh dari link itu.";
-                    var job = _downloads.Enqueue(c.Title, c.Url, c.Ext, c.Size, LinkResolver.PlatformLabel(result.Platform), c.Quality);
-                    return $"Diantre: {job.Title} ({LinkResolver.PlatformLabel(result.Platform)})";
-                }
-                catch (Exception ex)
-                {
-                    return "Gagal resolve link: " + ex.Message;
-                }
-            }),
-        };
+                var tab = window._browserTabs.FirstOrDefault(t => t.Id.ToString() == tabId);
+                if (tab == null) return null;
+                window.ActivateBrowserTab(tab);
+                return tab.Title;
+            });
+            return title == null ? "Tab tidak ditemukan: " + tabId + "." : "Pindah ke tab: " + title + ".";
+        }
+
+        public string AppInfo()
+        {
+            var jobs = window._downloads.Jobs;
+            var files = Directory.Exists(DownloadPaths.DownloadFolder)
+                ? Directory.GetFiles(DownloadPaths.DownloadFolder).Length : 0;
+            var tabs = RunOnUi(() => window._browserTabs.Count);
+            return $"MDM v{MdmVersion.Current}. Download: {jobs.Count} total " +
+                $"(aktif {jobs.Count(j => j.Status == DownloadStatus.Downloading)}, " +
+                $"antre {jobs.Count(j => j.Status == DownloadStatus.Queued)}, " +
+                $"selesai {jobs.Count(j => j.Status == DownloadStatus.Completed)}, " +
+                $"gagal {jobs.Count(j => j.Status == DownloadStatus.Failed)}). " +
+                $"File di folder unduhan: {files}. Tab browser terbuka: {tabs}.";
+        }
+
+        public async Task<string> EvalPageAsync(string script)
+        {
+            var view = window._activeBrowserTab?.View;
+            if (view == null) return "";
+            try
+            {
+                return await view.EvalAsync(script);
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        public string ConsoleLogs()
+        {
+            var scope = RunOnUi(() => window._activeBrowserTab?.Id.ToString() ?? "");
+            var entries = DevToolsLog.Recent(scope);
+            if (entries.Count == 0) return "Belum ada log console di tab ini (log direkam sejak halaman dimuat).";
+            return string.Join("\n", entries.Select(e => $"[{e.Level}] {e.Text}"));
+        }
+
+        public string NetworkRequests(int limit)
+        {
+            var events = ForensicStore.Instance.NetEvents.TakeLast(limit).ToList();
+            if (events.Count == 0) return "Belum ada request jaringan yang terekam di tab ini.";
+            return string.Join("\n", events.Select(e => e.Summary + " " + e.Url));
+        }
+
+        public async Task<string> GetCookiesAsync()
+        {
+            var url = window._activeBrowserTab?.Url ?? "";
+            if (string.IsNullOrEmpty(url)) return "Tab aktif belum memuat halaman.";
+            var raw = await EvalPageAsync("(function(){ try { return document.cookie || ''; } catch (e) { return ''; } })()");
+            if (string.IsNullOrEmpty(raw)) return "Tidak ada cookie di tab aktif.";
+            var names = raw.Split(';').Select(p => p.Split('=')[0].Trim())
+                .Where(n => n.Length > 0).Distinct().ToList();
+            if (names.Count == 0) return "Tidak ada cookie di tab aktif.";
+            var host = Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.Host : url;
+            return string.Join("\n", names.Select(n => $"{n} — {host}/ (cookie HttpOnly tidak terlihat dari JavaScript)")) +
+                "\n(Nilai cookie tidak pernah dikirim ke model.)";
+        }
     }
 
     /// <summary>Konfirmasi per panggilan alat (v0.6.0): dialog Ya/Tidak di UI thread.</summary>
@@ -2177,7 +3571,15 @@ public sealed class MainWindow : Window
                 d.Run();
                 d.Destroy();
             }),
+            new("🧪", "API Tester", "Kirim request HTTP, simpan + lihat respons.", "Developer", null, () => ShowApiTester()),
+            new("🛠️", "DevTools", "Console + REPL, inspect elemen, network, storage.", "Developer", null, () => ShowDevTools()),
+            new("🚧", "Intercept", "Aturan intercept + breakpoint request fetch/XHR.", "Developer", null, () => ShowInterceptRules()),
             new("📶", "Berbagi Berkas", "Server file LAN + kode QR.", "Jaringan", null, () => ShowFileSharing()),
+            new("🎛️", "Remote Control", "Tambah / jeda / lanjut unduhan dari perangkat lain di WiFi yang sama.", "Jaringan", null, () => ShowFileSharing()),
+            new("🧩", "Ekstensi Chrome", "Pasang ekstensi dari Chrome Web Store + Load Unpacked.", "Browser", null, () => ShowExtensionsDialog()),
+            new("🎬", "Widevine (DRM)", "Status CDM + pasang untuk video ber-DRM (Spotify, dll.).", "Browser", null, () => ShowWidevineDialog()),
+            new("🌐", "Proxy & DNS", "Proxy HTTP/SOCKS5 + DNS kustom (tersimpan).", "Jaringan", null, () => ShowProxyDialog()),
+            new("💾", "Backup & Restore", "Satu file .tgz terenkripsi passphrase berisi semua data app.", "Data", null, () => ShowBackupRestore()),
         };
     }
 

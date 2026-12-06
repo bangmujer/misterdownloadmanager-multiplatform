@@ -26,6 +26,8 @@ public sealed class ForensicsDialog : Dialog
     private List<SecretHit> _secretHits = new();
     private bool _scanningSecrets;
     private string _exportMsg = "";
+    private List<ForensicEvent>? _diffBaseline;
+    private string _diffText = "";
     private string _title = "";
     private List<string> _scripts = new();
     private List<string> _storageKeys = new();
@@ -220,6 +222,11 @@ public sealed class ForensicsDialog : Dialog
         var cryptoLines = store.CryptoEvents.Select(e => e.Summary).ToList();
         if (cryptoLines.Count == 0) cryptoLines.Add("(tidak ada)");
         Section("crypto.subtle (" + store.CryptoEvents.Count + ")", cryptoLines);
+        // v0.7.0 Batch D: intercept + breakpoint yang terekam.
+        var ibLines = store.Events.Where(e => e.Kind == "intercept" || e.Kind == "breakpoint")
+            .Reverse().Take(15).Select(e => e.Summary).ToList();
+        if (ibLines.Count == 0) ibLines.Add("(tidak ada — buat aturan di Tools → Intercept)");
+        Section("Intercept & breakpoint (" + store.Events.Count(e => e.Kind == "intercept" || e.Kind == "breakpoint") + ")", ibLines);
 
         _body.PackStart(new Label("Snapshot storage") { Halign = Align.Start }, false, false, 0);
         var snapBtn = new Button("Ambil snapshot storage");
@@ -260,6 +267,9 @@ public sealed class ForensicsDialog : Dialog
         var htmlBtn = new Button("Simpan laporan HTML");
         htmlBtn.Clicked += (_, _) => { SaveReport("html"); Render(); };
         exportRow.PackStart(htmlBtn, false, false, 0);
+        var drmBtn = new Button("Simpan laporan DRM");
+        drmBtn.Clicked += (_, _) => { SaveReport("drm"); Render(); };
+        exportRow.PackStart(drmBtn, false, false, 0);
         var clearBtn = new Button("Hapus rekaman") { Sensitive = store.Events.Count > 0 };
         clearBtn.Clicked += (_, _) => { store.Clear(); _exportMsg = "Rekaman dihapus."; Render(); };
         exportRow.PackStart(clearBtn, false, false, 0);
@@ -268,7 +278,37 @@ public sealed class ForensicsDialog : Dialog
         {
             _body.PackStart(new Label(_exportMsg) { Halign = Align.Start, Wrap = true }, false, false, 0);
         }
-        _body.PackStart(new Label("Perekam hanya mengamati: request tidak dicegat/diubah, tidak ada breakpoint, tidak ada tangkapan PDF halaman penuh, dan tidak ada Capture All seperti iOS — WebView tidak menyediakan API-nya.") { Halign = Align.Start, Wrap = true }, false, false, 0);
+        // v0.7.0 Batch D: diff rekaman (baseline vs sekarang).
+        _body.PackStart(new Label("Diff rekaman") { Halign = Align.Start }, false, false, 0);
+        var diffRow = new Box(Orientation.Horizontal, 8);
+        var baseBtn = new Button("Jadikan baseline");
+        baseBtn.Clicked += (_, _) => { _diffBaseline = store.Events.ToList(); _diffText = "Baseline disimpan (" + _diffBaseline.Count + " event). Lakukan aksi di halaman, lalu bandingkan."; Render(); };
+        diffRow.PackStart(baseBtn, false, false, 0);
+        var cmpBtn = new Button("Bandingkan dengan sekarang") { Sensitive = _diffBaseline != null };
+        cmpBtn.Clicked += (_, _) =>
+        {
+            if (_diffBaseline == null) return;
+            var d = ForensicDiff.Compute(_diffBaseline, store.Events);
+            if (d.IsEmpty) { _diffText = "Tidak ada perbedaan."; }
+            else
+            {
+                var parts = new List<string>();
+                if (d.EndpointsAdded.Count > 0) parts.Add("Endpoint baru: " + string.Join(", ", d.EndpointsAdded));
+                if (d.EndpointsRemoved.Count > 0) parts.Add("Endpoint hilang: " + string.Join(", ", d.EndpointsRemoved));
+                if (d.TokensAdded.Count > 0) parts.Add("Token baru: " + string.Join(", ", d.TokensAdded));
+                if (d.CookiesAdded.Count > 0) parts.Add("Cookie baru: " + string.Join(", ", d.CookiesAdded));
+                if (d.HmacAdded.Count > 0) parts.Add("Kripto baru: " + string.Join(", ", d.HmacAdded));
+                _diffText = string.Join("\n", parts);
+            }
+            Render();
+        };
+        diffRow.PackStart(cmpBtn, false, false, 0);
+        _body.PackStart(diffRow, false, false, 0);
+        if (_diffText.Length > 0)
+        {
+            _body.PackStart(new Label(_diffText) { Halign = Align.Start, Wrap = true }, false, false, 0);
+        }
+        _body.PackStart(new Label("Intercept & breakpoint hanya berlaku untuk fetch/XHR — navigasi, gambar, dan WebSocket tidak lewat aturan. Request di awal load (sebelum skrip terpasang) tidak kena aturan. Nama cookie di diff hanya dari header Cookie eksplisit — cookie HttpOnly/otomatis tidak terlihat dari JS.") { Halign = Align.Start, Wrap = true }, false, false, 0);
         _body.ShowAll();
     }
 
@@ -341,6 +381,11 @@ public sealed class ForensicsDialog : Dialog
             {
                 File.WriteAllText(path + ".json", store.ToJsonReport(_url, _title).ToJsonString());
                 _exportMsg = "Tersimpan: " + path + ".json";
+            }
+            else if (kind == "drm")
+            {
+                File.WriteAllText(path + "-drm.html", DrmReport.BuildHtml(store.Host, store.Events));
+                _exportMsg = "Tersimpan: " + path + "-drm.html";
             }
             else
             {

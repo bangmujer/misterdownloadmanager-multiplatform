@@ -42,6 +42,9 @@ public sealed class CefBrowserView : DrawingArea
     /// <summary>Media ditemukan (MdmMedia): JSON {type, url}.</summary>
     public event Action<string>? MediaFound;
 
+    /// <summary>Pesan DevTools dari halaman (MdmDevTools): JSON {kind: ...}.</summary>
+    public event Action<string>? DevToolsMessage;
+
     /// <summary>Pesan share Terabox (MdmShare): JSON info share.</summary>
     public event Action<string>? ShareRequested;
 
@@ -108,6 +111,24 @@ public sealed class CefBrowserView : DrawingArea
     public void GoBack() { if (_browser?.CanGoBack == true) _browser.GoBack(); }
     public void GoForward() { if (_browser?.CanGoForward == true) _browser.GoForward(); }
     public void Reload() => _browser?.Reload();
+    /// <summary>Cetak halaman (v0.7.0, port iOS printCurrentPage): dialog cetak sistem.</summary>
+    public void Print() => _browser?.GetHost().Print();
+
+    /// <summary>
+    /// DevTools Chromium asli (F12 ala Chrome): dibuka sebagai popup native
+    /// di dalam jendela Gtk yang diberikan (handle X11-nya). Klien DevTools
+    /// dipisah dari MdmClient supaya OnAfterCreated-nya tidak menimpa
+    /// _browser view ini dengan browser DevTools.
+    /// </summary>
+    public void ShowDevTools(IntPtr parentHandle)
+    {
+        if (_browser == null) return;
+        var info = CefWindowInfo.Create();
+        info.SetAsPopup(parentHandle, "DevTools");
+        _browser.GetHost().ShowDevTools(info, new DevToolsClient(), new CefBrowserSettings(), new CefPoint(0, 0));
+    }
+
+    public void CloseDevTools() => _browser?.GetHost().CloseDevTools();
     public string LastMediaJson => _lastMediaJson;
     public string CurrentUrl => _currentUrl;
 
@@ -258,6 +279,9 @@ public sealed class CefBrowserView : DrawingArea
         return entries[0].Site;
     }
 
+    /// <summary>Scope tab pemilik view (id tab) — diteruskan ke ForensicStore supaya breakpoint tahu tab asalnya.</summary>
+    public string Scope { get; set; } = "";
+
     private void OnChannelMessage(string channel, string payload)
     {
         MdmDebug.Log($"channel {channel}: {payload}");
@@ -271,7 +295,7 @@ public sealed class CefBrowserView : DrawingArea
                 ShareRequested?.Invoke(payload);
                 break;
             case "MdmLog":
-                if (ForensicStore.Instance.RecordFromJson(payload))
+                if (ForensicStore.Instance.RecordFromJson(payload, Scope))
                 {
                     MdmDebug.Log("forensic recorded");
                     break;
@@ -289,6 +313,9 @@ public sealed class CefBrowserView : DrawingArea
                     break;
                 }
                 // Log halaman — dibuang di UI (tidak ada konsol di app).
+                break;
+            case "MdmDevTools":
+                DevToolsMessage?.Invoke(payload);
                 break;
         }
     }
@@ -589,6 +616,11 @@ public sealed class MdmFindHandler : CefFindHandler
     }
 }
 
+/// <summary>Klien minimal untuk browser DevTools (F12): tanpa handler apa pun — CEF yang mengatur jendela popup-nya sendiri.</summary>
+public sealed class DevToolsClient : CefClient
+{
+}
+
 public sealed class MdmClient : CefClient
 {
     private readonly CefBrowserView _view;
@@ -713,5 +745,192 @@ public sealed class MdmLifeSpanHandler : CefLifeSpanHandler
     {
         MdmDebug.Log($"browser created: id={browser.Identifier}");
         _onCreated(browser);
+    }
+}
+
+/// <summary>
+/// Handler muat ekstensi (Batch F v0.7.0): mencatat kegagalan muat unpacked.
+/// OnExtensionLoadFailed di CefGlue bersifat protected virtual.
+/// </summary>
+public sealed class MdmExtensionHandler : CefExtensionHandler
+{
+    public bool Failed { get; private set; }
+    public CefErrorCode LastError { get; private set; }
+
+    protected override void OnExtensionLoadFailed(CefErrorCode errorCode)
+    {
+        Failed = true;
+        LastError = errorCode;
+    }
+}
+
+/// <summary>
+/// Host ekstensi Chrome di Linux (Batch F v0.7.0, port iOS NativeExtensions):
+/// LoadExtension API CefGlue memungkinkan muat unpacked langsung tanpa
+/// restart; Web Store tetap lewat file "External Extensions" (core).
+/// </summary>
+public static class ChromeExtensionHost
+{
+    public sealed record LoadedExtension(
+        string Id, string Name, string Version, string Description, bool IsLoaded, string Path);
+
+    /// <summary>Muat ekstensi unpacked dari folder (berisi manifest.json) — langsung aktif.</summary>
+    public static (bool Ok, string Error) LoadUnpacked(string dir)
+    {
+        try
+        {
+            var manifestPath = System.IO.Path.Combine(dir, "manifest.json");
+            if (!File.Exists(manifestPath)) return (false, "Folder itu tidak berisi manifest.json.");
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(manifestPath));
+            var dict = ManifestToDict(doc.RootElement);
+            var handler = new MdmExtensionHandler();
+            CefRequestContext.GetGlobalContext().LoadExtension(dir, dict, handler);
+            // LoadExtension bersifat async — beri waktu singkat lalu cek status.
+            for (var i = 0; i < 20 && !handler.Failed; i++)
+            {
+                var ctx = CefRequestContext.GetGlobalContext();
+                if (ctx.GetExtensions(out var ids) && ids.Any(id =>
+                    ctx.GetExtension(id) is { } e && e.Path == dir && e.IsLoaded))
+                    return (true, "");
+                Thread.Sleep(100);
+            }
+            return handler.Failed
+                ? (false, "Gagal memuat ekstensi: " + handler.LastError)
+                : (false, "Ekstensi tidak terkonfirmasi termuat — coba lagi.");
+        }
+        catch (Exception ex) { return (false, ex.Message); }
+    }
+
+    /// <summary>Daftar ekstensi yang sedang dimuat CEF (id, nama, versi, path).</summary>
+    public static List<LoadedExtension> ListLoaded()
+    {
+        var result = new List<LoadedExtension>();
+        try
+        {
+            var ctx = CefRequestContext.GetGlobalContext();
+            if (!ctx.GetExtensions(out var ids)) return result;
+            foreach (var id in ids)
+            {
+                var ext = ctx.GetExtension(id);
+                if (ext == null) continue;
+                string name = id, version = "", desc = "";
+                try
+                {
+                    var m = ext.GetManifest();
+                    if (m != null)
+                    {
+                        name = m.GetString("name") ?? id;
+                        version = m.GetString("version") ?? "";
+                        desc = m.GetString("description") ?? "";
+                    }
+                }
+                catch { }
+                if (name.StartsWith("__MSG_", StringComparison.Ordinal)) name = id;
+                if (desc.StartsWith("__MSG_", StringComparison.Ordinal)) desc = "";
+                result.Add(new LoadedExtension(id, name, version, desc, ext.IsLoaded, ext.Path ?? ""));
+            }
+        }
+        catch { }
+        return result.OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>Nonaktifkan ekstensi yang sedang dimuat (Unload). Aktifkan lagi = LoadUnpacked(path).</summary>
+    public static bool Unload(string id)
+    {
+        try
+        {
+            var ext = CefRequestContext.GetGlobalContext().GetExtension(id);
+            if (ext == null) return false;
+            ext.Unload();
+            return true;
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Atur state aktif/nonaktif lewat preferensi (sama seperti Windows).</summary>
+    public static bool SetEnabled(string id, bool enable)
+    {
+        try
+        {
+            var v = CefValue.Create();
+            v.SetInt(enable ? 1 : 0);
+            return CefRequestContext.GetGlobalContext()
+                .SetPreference("extensions.settings." + id + ".state", v, out _);
+        }
+        catch { return false; }
+    }
+
+    /// <summary>Konversi manifest.json (System.Text.Json) ke CefDictionaryValue.</summary>
+    public static CefDictionaryValue ManifestToDict(System.Text.Json.JsonElement el)
+    {
+        var dict = CefDictionaryValue.Create();
+        if (el.ValueKind != System.Text.Json.JsonValueKind.Object) return dict;
+        foreach (var prop in el.EnumerateObject())
+            SetValue(dict, prop.Name, prop.Value);
+        return dict;
+    }
+
+    private static void SetValue(CefDictionaryValue dict, string key, System.Text.Json.JsonElement el)
+    {
+        switch (el.ValueKind)
+        {
+            case System.Text.Json.JsonValueKind.String:
+                dict.SetString(key, el.GetString() ?? "");
+                break;
+            case System.Text.Json.JsonValueKind.Number:
+                if (el.TryGetInt32(out var i)) dict.SetInt(key, i);
+                else dict.SetDouble(key, el.GetDouble());
+                break;
+            case System.Text.Json.JsonValueKind.True:
+            case System.Text.Json.JsonValueKind.False:
+                dict.SetBool(key, el.GetBoolean());
+                break;
+            case System.Text.Json.JsonValueKind.Object:
+                dict.SetDictionary(key, ManifestToDict(el));
+                break;
+            case System.Text.Json.JsonValueKind.Array:
+                var list = CefListValue.Create();
+                list.SetSize(el.GetArrayLength());
+                var idx = 0;
+                foreach (var item in el.EnumerateArray())
+                    SetListValue(list, idx++, item);
+                dict.SetList(key, list);
+                break;
+            default:
+                dict.SetNull(key);
+                break;
+        }
+    }
+
+    private static void SetListValue(CefListValue list, int idx, System.Text.Json.JsonElement el)
+    {
+        switch (el.ValueKind)
+        {
+            case System.Text.Json.JsonValueKind.String:
+                list.SetString(idx, el.GetString() ?? "");
+                break;
+            case System.Text.Json.JsonValueKind.Number:
+                if (el.TryGetInt32(out var i)) list.SetInt(idx, i);
+                else list.SetDouble(idx, el.GetDouble());
+                break;
+            case System.Text.Json.JsonValueKind.True:
+            case System.Text.Json.JsonValueKind.False:
+                list.SetBool(idx, el.GetBoolean());
+                break;
+            case System.Text.Json.JsonValueKind.Object:
+                list.SetDictionary(idx, ManifestToDict(el));
+                break;
+            case System.Text.Json.JsonValueKind.Array:
+                var sub = CefListValue.Create();
+                sub.SetSize(el.GetArrayLength());
+                var j = 0;
+                foreach (var item in el.EnumerateArray())
+                    SetListValue(sub, j++, item);
+                list.SetList(idx, sub);
+                break;
+            default:
+                list.SetNull(idx);
+                break;
+        }
     }
 }

@@ -11,13 +11,14 @@ namespace Mdm.Linux;
 /// </summary>
 public sealed class FileSharingDialog : Dialog
 {
-    private readonly FileSharingServer _server = new(DownloadPaths.DownloadFolder);
+    private readonly FileSharingServer _server;
     private readonly Image _qrImage = new();
     private readonly Label _status = new() { Wrap = true, Halign = Align.Center };
     private readonly Entry _urlBox = new() { IsEditable = false, Halign = Align.Center };
 
-    public FileSharingDialog(Window parent) : base("Bagikan via WiFi", parent, DialogFlags.Modal)
+    public FileSharingDialog(Window parent, IRemoteControl? remote = null) : base("Bagikan via WiFi", parent, DialogFlags.Modal)
     {
+        _server = new FileSharingServer(DownloadPaths.DownloadFolder, remote);
         SetDefaultSize(520, 600);
         var root = new Box(Orientation.Vertical, 8) { Margin = 20 };
         root.PackStart(_status, false, false, 0);
