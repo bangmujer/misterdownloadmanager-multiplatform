@@ -103,7 +103,7 @@ public partial class MainWindow
             var files = Directory.Exists(DownloadPaths.DownloadFolder)
                 ? Directory.GetFiles(DownloadPaths.DownloadFolder).Length : 0;
             var tabs = window.Dispatcher.Invoke(() => window._tabs.Count);
-            return $"MDM v{MdmVersion.Current}. Download: {jobs.Count} total " +
+            return $"MJR Browser v{MdmVersion.Current}. Download: {jobs.Count} total " +
                 $"(aktif {jobs.Count(j => j.Status == DownloadStatus.Downloading)}, " +
                 $"antre {jobs.Count(j => j.Status == DownloadStatus.Queued)}, " +
                 $"selesai {jobs.Count(j => j.Status == DownloadStatus.Completed)}, " +

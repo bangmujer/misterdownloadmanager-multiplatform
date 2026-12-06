@@ -71,7 +71,7 @@ public sealed class BackupRestoreWindow : Window
         if (pass != _confirmBox.Password) { _statusText.Text = "Passphrase tidak sama dengan ulangannya."; return; }
         var dialog = new SaveFileDialog
         {
-            FileName = "MDM-Backup-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".tgz",
+            FileName = "MJRBrowser-Backup-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".tgz",
             Filter = "Backup MDM (*.tgz)|*.tgz",
             DefaultExt = ".tgz",
         };

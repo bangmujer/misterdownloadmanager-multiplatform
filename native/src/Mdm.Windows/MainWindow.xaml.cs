@@ -1924,7 +1924,7 @@ public partial class MainWindow : Window
             _debridKeyBoxes[svc] = box;
             DebridKeysBox.Children.Add(box);
         }
-        ToolsAbout.Text = "Mister Download Manager v0.7.0 — port native (Windows WPF, Linux GTK, Android Kotlin) dari MDM iOS (Swift/SwiftUI).\n\nYang sudah ada: browser + downloader (YouTube, MEGA, Terabox, sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan + AI + kata sandi + QR + forensik + berbagi file WiFi.\n\nYang belum di-port: pemutar media / musik (slice 4, ditunda atas arahan Ruslim).";
+        ToolsAbout.Text = "MJR Browser v0.8.0 — port native (Windows WPF, Linux GTK, Android Kotlin) dari MJR Browser iOS (Swift/SwiftUI).\n\nYang sudah ada: browser + downloader (YouTube, MEGA, Terabox, sosial via Cobalt, cloud, short-link resolver) + riwayat unduhan + AI + kata sandi + QR + forensik + berbagi file WiFi.\n\nYang belum di-port: pemutar media / musik (slice 4, ditunda atas arahan Ruslim).";
         RefreshToolsCards();
         RefreshToolsPage();
     }

@@ -10,7 +10,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <!-- Build Windows dari Linux (sandbox/CI): butuh flag ini -->
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <AssemblyName>MisterDownloadManager</AssemblyName>
+    <AssemblyName>MJRBrowser</AssemblyName>
     <RootNamespace>Mdm.Windows</RootNamespace>
     <Version>0.4.0</Version>
   </PropertyGroup>
