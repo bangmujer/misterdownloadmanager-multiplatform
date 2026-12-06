@@ -3,9 +3,9 @@ using System.Globalization;
 namespace Mdm.Core;
 
 /// <summary>
-/// Shared browser JS (native/shared-js/*.js) — kekuatan browser MDM iOS,
+/// Shared browser JS (native/shared-js/*.js) — kekuatan browser MJR Browser iOS,
 /// di-port verbatim dari kode Flutter (lib/src/browser/*.dart), yang
-/// memirror Sources/Browser/ di misterdownloadmanager-ios v1.1.18.
+/// memirror Sources/Browser/ di mjr-browser-ios-macos v1.1.18.
 ///
 /// File-file .js dicopy ke output oleh .csproj (Content link
 /// ..\..\shared-js\*.js → shared-js\) dan dibaca dari disk saat runtime,

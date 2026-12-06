@@ -292,7 +292,7 @@ public sealed class ForensicStore
             ["log"] = new JsonObject
             {
                 ["version"] = "1.2",
-                ["creator"] = new JsonObject { ["name"] = "MDM", ["version"] = "0.7.0" },
+                ["creator"] = new JsonObject { ["name"] = "MJRBrowser", ["version"] = "0.8.0" },
                 ["entries"] = entries,
             },
         };
@@ -528,7 +528,7 @@ public static class DrmReport
         var sb = new System.Text.StringBuilder();
         sb.Append("<!doctype html><html><head><meta charset=utf-8><title>Laporan DRM — ").Append(Esc(host)).Append("</title></head><body>");
         sb.Append("<h1>Laporan DRM — ").Append(Esc(host)).Append("</h1>");
-        sb.Append("<p>Diekspor ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm")).Append(" · Mister Download Manager</p>");
+        sb.Append("<p>Diekspor ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm")).Append(" · MJR Browser</p>");
         sb.Append("<h2>Diagnosis</h2><ul>");
         foreach (var d in diag) sb.Append("<li>").Append(Esc(d)).Append("</li>");
         sb.Append("</ul><h2>Ringkasan</h2><p>Event DRM: ").Append(eme.Count)

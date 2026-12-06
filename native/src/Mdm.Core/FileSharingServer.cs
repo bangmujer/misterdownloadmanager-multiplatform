@@ -308,8 +308,8 @@ public sealed class FileSharingServer : IDisposable
         var esc = (string? s) => System.Net.WebUtility.HtmlEncode(s);
         var buf = new StringBuilder();
         buf.Append("<!doctype html><meta charset=\"utf-8\">");
-        buf.Append("<title>MDM — Remote Control</title>");
-        buf.Append("<h1>MDM — Remote Control</h1>");
+        buf.Append("<title>MJR Browser — Remote Control</title>");
+        buf.Append("<h1>MJR Browser — Remote Control</h1>");
         if (_remote != null)
         {
             buf.Append("<h2>Unduhan</h2>");

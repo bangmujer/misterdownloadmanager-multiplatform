@@ -6,5 +6,5 @@ namespace Mdm.Core;
 /// </summary>
 public static class MdmVersion
 {
-    public const string Current = "0.7.0";
+    public const string Current = "0.8.0";
 }

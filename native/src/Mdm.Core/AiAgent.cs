@@ -40,7 +40,7 @@ public sealed class AiAgent
         get
         {
             var lines = _tools.Select(t => $"- {t.Name}: {t.Description} (argumen JSON: string)");
-            return "Kamu asisten di dalam app Mister Download Manager. " +
+            return "Kamu asisten di dalam app MJR Browser. " +
                 "Kamu boleh memakai alat berikut bila perlu. " +
                 "Untuk memakai alat, balas HANYA dengan satu objek JSON: " +
                 "{\"tool\": \"nama_alat\", \"args\": {\"kunci\": \"nilai\"}}. " +

@@ -463,16 +463,16 @@ public static class BackupEngine
             }
             var manifestPath = Path.Combine(extractedDir, ManifestName);
             if (!File.Exists(manifestPath))
-                throw new BackupException("File backup rusak atau bukan backup MDM: manifest.json hilang/rusak");
+                throw new BackupException("File backup rusak atau bukan backup MJR Browser: manifest.json hilang/rusak");
             BackupManifest manifest;
             try
             {
                 manifest = JsonSerializer.Deserialize<BackupManifest>(File.ReadAllText(manifestPath), _camel)
-                    ?? throw new BackupException("File backup rusak atau bukan backup MDM: manifest.json hilang/rusak");
+                    ?? throw new BackupException("File backup rusak atau bukan backup MJR Browser: manifest.json hilang/rusak");
             }
             catch (JsonException)
             {
-                throw new BackupException("File backup rusak atau bukan backup MDM: manifest.json hilang/rusak");
+                throw new BackupException("File backup rusak atau bukan backup MJR Browser: manifest.json hilang/rusak");
             }
             if (manifest.FormatVersion != FormatVersion)
                 throw new BackupException($"Format backup versi {manifest.FormatVersion} tidak didukung app ini.");
@@ -481,7 +481,7 @@ public static class BackupEngine
             {
                 var vaultPath = Path.Combine(extractedDir, VaultName);
                 if (!File.Exists(vaultPath))
-                    throw new BackupException("File backup rusak atau bukan backup MDM: vault.json hilang/rusak");
+                    throw new BackupException("File backup rusak atau bukan backup MJR Browser: vault.json hilang/rusak");
                 if (string.IsNullOrEmpty(passphrase))
                     throw new BackupException("Backup ini terenkripsi — masukkan passphrase untuk membukanya.");
                 result.Vault = BackupCrypto.OpenVault(File.ReadAllText(vaultPath), passphrase);
