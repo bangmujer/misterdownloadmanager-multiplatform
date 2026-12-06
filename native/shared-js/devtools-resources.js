@@ -1,0 +1,2 @@
+/* Resource timing (port iOS DevToolsBridge.resourceTiming): 200 entri terakhir. */
+(function () { try { return JSON.stringify(performance.getEntriesByType('resource').map(function (e) { return { name: e.name, type: e.initiatorType || '', duration: Math.round(e.duration || 0), size: Math.round(e.transferSize || 0), start: Math.round(e.startTime || 0) }; }).slice(-200)); } catch (e) { return '[]'; } })()

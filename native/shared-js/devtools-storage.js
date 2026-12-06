@@ -1,0 +1,2 @@
+/* Storage dump (port iOS DevToolsBridge.storageDump): cookie + local/session (nilai ≤300 karakter). */
+(function () { var ls = {}, ss = {}; try { for (var i = 0; i < localStorage.length; i++) { var k = localStorage.key(i); ls[k] = String(localStorage.getItem(k)).slice(0, 300); } } catch (e) {} try { for (var j = 0; j < sessionStorage.length; j++) { var k2 = sessionStorage.key(j); ss[k2] = String(sessionStorage.getItem(k2)).slice(0, 300); } } catch (e2) {} return JSON.stringify({ cookie: document.cookie || '', local: ls, session: ss }); })()

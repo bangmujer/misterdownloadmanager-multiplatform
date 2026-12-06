@@ -20,6 +20,33 @@
       return {token: m[0].slice(0, 24) + '…', payload: payload};
     } catch (_) { return null; }
   }
+  // Nama cookie (bukan nilai) untuk diff forensik — best-effort: hanya
+  // header Cookie eksplisit yang diset halaman; cookie otomatis browser
+  // (HttpOnly) tidak terlihat dari JS.
+  function cookieNamesOf(headers) {
+    try {
+      var c = '';
+      if (headers) {
+        if (typeof headers.forEach === 'function') {
+          headers.forEach(function (v, k) { if (String(k).toLowerCase() === 'cookie') c = v; });
+        } else if (headers instanceof Array) {
+          headers.forEach(function (p) { if (String(p[0]).toLowerCase() === 'cookie') c = p[1]; });
+        } else {
+          c = headers['Cookie'] || headers['cookie'] || '';
+        }
+      }
+      if (!c) return [];
+      return String(c).split(';').map(function (p) { return p.split('=')[0].trim(); }).filter(function (n) { return n.length > 0; });
+    } catch (_) { return []; }
+  }
+  function setCookieNamesOf(value) {
+    try {
+      if (!value) return [];
+      var first = String(value).split(',')[0];
+      var name = first.split('=')[0].trim();
+      return name ? [name] : [];
+    } catch (_) { return []; }
+  }
   // ---- fetch ----
   var _fetch = window.fetch;
   if (_fetch) {
@@ -28,6 +55,7 @@
       var method = (init && init.method) || (input && input.method) || 'GET';
       var start = performance.now();
       var auth = '';
+      var cNames = [];
       try {
         if (init && init.headers) {
           if (init.headers.forEach) {
@@ -38,11 +66,15 @@
             auth = init.headers['Authorization'] || init.headers['authorization'] || '';
           }
         }
+        cNames = cookieNamesOf((init && init.headers) || (input && input.headers));
       } catch (_) {}
       var jwt = sniffJwt(auth || url);
       return _fetch.apply(this, arguments).then(function (res) {
+        var scNames = [];
+        try { scNames = setCookieNamesOf(res.headers.get('set-cookie')); } catch (_) {}
         post({kind: 'net', method: method, url: url, status: res.status,
-          ms: Math.round(performance.now() - start)});
+          ms: Math.round(performance.now() - start),
+          cookieNames: cNames, setCookieNames: scNames});
         if (jwt) post({kind: 'jwt', url: url, token: jwt.token, payload: jwt.payload});
         try {
           var ct = res.headers.get('content-type') || '';
@@ -58,7 +90,8 @@
       }).catch(function (e) {
         post({kind: 'net', method: method, url: url, status: 0,
           ms: Math.round(performance.now() - start),
-          error: String((e && e.message) || e)});
+          error: String((e && e.message) || e),
+          cookieNames: cNames, setCookieNames: []});
         throw e;
       });
     };
@@ -76,8 +109,13 @@
       var meta = x.__mdm || {};
       meta.start = performance.now();
       var done = function () {
+        var cn = [];
+        try { cn = cookieNamesOf(x.__mdmFReqHeaders); } catch (_) {}
+        var scn = [];
+        try { scn = setCookieNamesOf(x.getResponseHeader('Set-Cookie')); } catch (_) {}
         post({kind: 'net', method: meta.method || '?', url: meta.url || '',
-          status: x.status, ms: Math.round(performance.now() - meta.start)});
+          status: x.status, ms: Math.round(performance.now() - meta.start),
+          cookieNames: cn, setCookieNames: scn});
       };
       x.addEventListener('load', done);
       x.addEventListener('error', done);
