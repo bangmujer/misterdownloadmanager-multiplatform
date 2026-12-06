@@ -215,6 +215,17 @@ public sealed class DownloadManager
         RemoveJob(job);
     }
 
+    /// <summary>
+    /// Hapus dari daftar saja, file tetap ada (port iOS manage_download
+    /// "remove": remove tidak menghapus file yang sudah selesai).
+    /// </summary>
+    public void RemoveFromList(DownloadJob job)
+    {
+        lock (_lock) Jobs.Remove(job);
+        Save();
+        Notify();
+    }
+
     private void RemoveJob(DownloadJob job)
     {
         lock (_lock) Jobs.Remove(job);

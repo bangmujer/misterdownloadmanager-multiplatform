@@ -23,11 +23,16 @@ namespace Mdm.Core;
 public sealed class FileSharingServer : IDisposable
 {
     private readonly string _root;
+    private readonly IRemoteControl? _remote;
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
     private IPAddress? _lanAddress;
 
-    public FileSharingServer(string root) => _root = root;
+    public FileSharingServer(string root, IRemoteControl? remote = null)
+    {
+        _root = root;
+        _remote = remote;
+    }
 
     public string Token { get; private set; } = "";
     public bool Running => _listener != null;
@@ -49,8 +54,20 @@ public sealed class FileSharingServer : IDisposable
     {
         await StopAsync();
         Token = NewToken();
-        _listener = new TcpListener(IPAddress.Any, 0);
-        _listener.Start();
+        // Dual-stack (IPv6Any + DualMode) supaya server bisa dijangkau
+        // lewat IPv4 maupun IPv6 di LAN; fallback ke IPv4 bila IPv6
+        // tidak tersedia di perangkat.
+        try
+        {
+            _listener = new TcpListener(IPAddress.IPv6Any, 0);
+            _listener.Server.DualMode = true;
+            _listener.Start();
+        }
+        catch
+        {
+            _listener = new TcpListener(IPAddress.Any, 0);
+            _listener.Start();
+        }
         _lanAddress = FindLanAddress();
         _cts = new CancellationTokenSource();
         _ = AcceptLoopAsync(_cts.Token);
@@ -158,6 +175,7 @@ public sealed class FileSharingServer : IDisposable
                 var rawTarget = parts[1];
                 // Baca header (dan buang body bila ada Content-Length).
                 var contentLength = 0;
+                string? authHeader = null;
                 string? line;
                 while (!string.IsNullOrEmpty(line = await ReadLineAsync(stream, token)))
                 {
@@ -166,6 +184,8 @@ public sealed class FileSharingServer : IDisposable
                     {
                         contentLength = cl;
                     }
+                    if (line.StartsWith("Authorization:", StringComparison.OrdinalIgnoreCase))
+                        authHeader = line["Authorization:".Length..].Trim();
                 }
                 if (contentLength > 0)
                 {
@@ -178,17 +198,21 @@ public sealed class FileSharingServer : IDisposable
                         left -= n;
                     }
                 }
-                await RespondAsync(stream, method, rawTarget, token);
+                await RespondAsync(stream, method, rawTarget, authHeader, token);
             }
             catch { /* koneksi putus di tengah — abaikan */ }
         }
     }
 
-    private async Task RespondAsync(NetworkStream stream, string method, string rawTarget, CancellationToken token)
+    private async Task RespondAsync(NetworkStream stream, string method, string rawTarget, string? authHeader, CancellationToken token)
     {
         var uri = new Uri("http://x" + rawTarget);
         var query = ParseQuery(uri.Query);
-        if (!query.TryGetValue("token", out var tokenValue) || tokenValue != Token)
+        // Token lewat ?token= ATAU header Authorization: Bearer (port iOS).
+        var tokenOk = (query.TryGetValue("token", out var tokenValue) && tokenValue == Token)
+            || (authHeader != null && authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+                && authHeader["Bearer ".Length..].Trim() == Token);
+        if (!tokenOk)
         {
             await SendTextAsync(stream, 403, "Forbidden", "Token tidak valid.", token);
             return;
@@ -200,12 +224,50 @@ public sealed class FileSharingServer : IDisposable
             await SendTextAsync(stream, 403, "Forbidden", "Jalur tidak diizinkan.", token);
             return;
         }
+        // --- Remote Control (Batch C, port iOS RemoteServer) ---
+        if (_remote != null && segments.Count > 0)
+        {
+            var action = segments[0].ToLowerInvariant();
+            if (action == "add" && method == "GET")
+            {
+                if (!query.TryGetValue("url", out var addUrl) || string.IsNullOrWhiteSpace(addUrl))
+                {
+                    await SendTextAsync(stream, 400, "Bad Request", "Parameter url wajib diisi.", token);
+                    return;
+                }
+                var ok = await _remote.AddDownloadAsync(addUrl);
+                if (!ok)
+                {
+                    await SendTextAsync(stream, 400, "Bad Request", "Link tidak bisa di-resolve / tidak ada kandidat unduhan.", token);
+                    return;
+                }
+                await SendRedirectAsync(stream, "/?token=" + Token, token);
+                return;
+            }
+            if ((action == "pause" || action == "resume") && method == "GET" && segments.Count == 2)
+            {
+                var ok = action == "pause"
+                    ? _remote.PauseDownload(segments[1])
+                    : _remote.ResumeDownload(segments[1]);
+                if (!ok)
+                {
+                    await SendTextAsync(stream, 404, "Not Found", "Unduhan tidak ditemukan.", token);
+                    return;
+                }
+                await SendRedirectAsync(stream, "/?token=" + Token, token);
+                return;
+            }
+        }
+        // File sharing tinggal di /files (dan /files/<nama>); halaman akar
+        // menampilkan kendali unduhan + daftar file sekaligus.
+        if (segments.Count > 0 && segments[0].Equals("files", StringComparison.OrdinalIgnoreCase))
+            segments = segments.Skip(1).ToList();
         var targetPath = Path.Combine(new[] { _root }.Concat(segments).ToArray());
         if (segments.Count == 0 || Directory.Exists(targetPath))
         {
             var dir = segments.Count == 0 ? _root : targetPath;
-            var basePath = segments.Count == 0 ? "/" : "/" + string.Join("/", segments.Select(Uri.EscapeDataString)) + "/";
-            await SendTextAsync(stream, 200, "OK", ListingHtml(dir, basePath), "text/html; charset=utf-8", token);
+            var basePath = segments.Count == 0 ? "/files/" : "/files/" + string.Join("/", segments.Select(Uri.EscapeDataString)) + "/";
+            await SendTextAsync(stream, 200, "OK", RootHtml(dir, basePath), "text/html; charset=utf-8", token);
             return;
         }
         if (!File.Exists(targetPath))
@@ -240,6 +302,55 @@ public sealed class FileSharingServer : IDisposable
         }
     }
 
+    /// <summary>Halaman akar: kendali unduhan (Remote Control) + daftar file.</summary>
+    private string RootHtml(string dir, string basePath)
+    {
+        var esc = (string? s) => System.Net.WebUtility.HtmlEncode(s);
+        var buf = new StringBuilder();
+        buf.Append("<!doctype html><meta charset=\"utf-8\">");
+        buf.Append("<title>MDM — Remote Control</title>");
+        buf.Append("<h1>MDM — Remote Control</h1>");
+        if (_remote != null)
+        {
+            buf.Append("<h2>Unduhan</h2>");
+            buf.Append("<form action=\"/add\" method=\"get\">");
+            buf.Append("<input type=\"hidden\" name=\"token\" value=\"").Append(Token).Append("\">");
+            buf.Append("<input name=\"url\" size=\"60\" placeholder=\"Tempel link di sini\"> ");
+            buf.Append("<button type=\"submit\">Tambah unduhan</button></form>");
+            var downloads = _remote.Downloads;
+            if (downloads.Count == 0)
+            {
+                buf.Append("<p>Belum ada unduhan.</p>");
+            }
+            else
+            {
+                buf.Append("<table border=\"1\" cellpadding=\"6\"><tr><th>File</th><th>Status</th><th>Progres</th><th></th></tr>");
+                foreach (var d in downloads)
+                {
+                    var pct = (d.Progress * 100).ToString("0");
+                    buf.Append("<tr><td>").Append(esc(d.FileName)).Append("</td><td>").Append(esc(d.State))
+                        .Append("</td><td>").Append(pct).Append("% (").Append(d.Downloaded).Append(" / ").Append(d.Total).Append(" B)</td><td>");
+                    if (d.State is "Downloading" or "Queued")
+                        buf.Append("<a href=\"/pause/").Append(Uri.EscapeDataString(d.Id)).Append("?token=").Append(Token).Append("\">Jeda</a>");
+                    else if (d.State is "Paused" or "Failed")
+                        buf.Append("<a href=\"/resume/").Append(Uri.EscapeDataString(d.Id)).Append("?token=").Append(Token).Append("\">Lanjut</a>");
+                    buf.Append("</td></tr>");
+                }
+                buf.Append("</table>");
+            }
+        }
+        buf.Append("<h2>Berkas</h2>");
+        buf.Append(ListingHtml(dir, basePath));
+        return buf.ToString();
+    }
+
+    private async Task SendRedirectAsync(NetworkStream stream, string location, CancellationToken token)
+    {
+        var head = "HTTP/1.1 302 Found\r\nLocation: " + location + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        var bytes = Encoding.UTF8.GetBytes(head);
+        await stream.WriteAsync(bytes, token);
+    }
+
     private string ListingHtml(string dir, string basePath)
     {
         var entries = new List<(string Name, bool IsDir, long Size)>();
@@ -258,9 +369,6 @@ public sealed class FileSharingServer : IDisposable
         });
         var esc = (string? s) => System.Net.WebUtility.HtmlEncode(s);
         var buf = new StringBuilder();
-        buf.Append("<!doctype html><meta charset=\"utf-8\">");
-        buf.Append("<title>MDM — Berbagi File</title>");
-        buf.Append("<h1>MDM — Berbagi File</h1>");
         buf.Append("<p><a href=\"../?token=").Append(Token).Append("\">.. naik</a></p>");
         buf.Append("<ul>");
         foreach (var e in entries)

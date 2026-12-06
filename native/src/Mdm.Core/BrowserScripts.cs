@@ -17,7 +17,7 @@ public static class BrowserScripts
 {
     /// <summary>Channel JS → C# yang dipakai skrip bersama (satu nama objek
     /// + satu method postMessage per channel, ala webview_flutter).</summary>
-    public static readonly string[] ChannelNames = { "MdmLog", "MdmMedia", "MdmShare" };
+    public static readonly string[] ChannelNames = { "MdmLog", "MdmMedia", "MdmShare", "MdmDevTools" };
 
     /// <summary>File .js yang diinjeksikan tiap halaman selesai dimuat,
     /// sesuai urutan dependensi (lift dulu, forensik + offline terakhir).
@@ -35,8 +35,10 @@ public static class BrowserScripts
         "terabox-share-button.js",
         "terabox-stream.js",
         "generic-stream.js",
+        "intercept.js",
         "forensic-recorder.js",
         "collect-offline-page.js",
+        "devtools-bridge.js",
     };
 
     /// <summary>Nama process message render → browser untuk channel

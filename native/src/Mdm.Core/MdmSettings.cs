@@ -39,6 +39,32 @@ public sealed class MdmSettings
     /// <summary>Mode agen AI (v0.6.0, port iOS; default mati — alat hanya jalan dengan persetujuan per panggilan).</summary>
     public bool AiAgentEnabled { get; set; }
 
+    /// <summary>Mesin pencari halaman awal (v0.7.0, port iOS SearchEngine; default Google).</summary>
+    public string SearchEngine { get; set; } = "Google";
+    /// <summary>Zoom per situs (v0.7.0, port iOS siteZoom): host bersih → skala, 1.0 = 100%.</summary>
+    public Dictionary<string, double> SiteZoom { get; set; } = new();
+    /// <summary>Bookmark / favorit halaman awal (v0.7.0, port iOS browserSettings.bookmarks).</summary>
+    public List<Bookmark> Bookmarks { get; set; } = new();
+    /// <summary>Seksi halaman awal + visibilitasnya (v0.7.0, port iOS StartPageSectionConfig).</summary>
+    public List<StartPageSectionConfig> StartPageSections { get; set; } = StartPageSectionConfig.Defaults();
+
+    /// <summary>Proxy + DNS kustom (v0.7.0 Batch C, port iOS Models.swift).</summary>
+    public ProxySettings Proxy { get; set; } = new();
+
+    /// <summary>
+    /// ID ekstensi Chrome Web Store yang dikonfigurasi (Batch F v0.7.0, port iOS).
+    /// Ditulis ke "External Extensions" profil CEF; Chromium mengunduh + memasang
+    /// sendiri di latar belakang, aktif luncuran berikutnya.
+    /// </summary>
+    public List<string> WebStoreExtensionIds { get; set; } = new();
+
+    /// <summary>
+    /// Folder ekstensi unpacked (Batch F v0.7.0). Windows: dimuat saat start lewat
+    /// flag --load-extension (CefSharp 156 tidak punya API LoadExtension).
+    /// Linux: dimuat langsung lewat CefGlue, daftar ini hanya cadangan.
+    /// </summary>
+    public List<string> UnpackedExtensionPaths { get; set; } = new();
+
     public bool IsBuiltinEnabled(string id) =>
         !BuiltinScripts.TryGetValue(id, out var v) || v;
 

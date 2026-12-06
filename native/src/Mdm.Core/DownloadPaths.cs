@@ -46,6 +46,12 @@ public static class DownloadPaths
     /// <summary>Riwayat unduhan (nama file sama seperti Flutter).</summary>
     public static string HistoryFile => Path.Combine(AppDataFolder, "finallink_history.json");
 
+    /// <summary>Riwayat browser (v0.7.0, nama file sama seperti iOS; ikut backup tar.gz).</summary>
+    public static string BrowserHistoryFile => Path.Combine(AppDataFolder, "mdm-browser-history.json");
+
+    /// <summary>Daftar bacaan (v0.7.0, nama file sama seperti iOS; ikut backup tar.gz).</summary>
+    public static string ReadingListFile => Path.Combine(AppDataFolder, "mdm-reading-list.json");
+
     /// <summary>
     /// Port Dart sanitizeName: buang karakter ilegal nama file, maks 120 karakter.
     /// (Dart mengganti dengan '_', di sini dibuang — hasil akhirnya sama-sama aman.)

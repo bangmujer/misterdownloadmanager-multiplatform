@@ -80,6 +80,22 @@ public sealed class ForensicEvent
                     Summary = "m3u8: " + (json["segments"]?.GetValue<int>() ?? 0) + " segmen, " + keys.Count + " kunci",
                 };
             }
+            case "breakpoint":
+                return new ForensicEvent
+                {
+                    Kind = kind, Time = time, Url = url, Detail = detail,
+                    Method = json["method"]?.GetValue<string>() ?? "",
+                    Summary = "Breakpoint: " + (json["message"]?.GetValue<string>() ?? "")
+                        + " — " + (json["method"]?.GetValue<string>() ?? "") + " " + url,
+                };
+            case "intercept":
+                return new ForensicEvent
+                {
+                    Kind = kind, Time = time, Url = url, Detail = detail,
+                    Method = json["method"]?.GetValue<string>() ?? "",
+                    Status = json["status"]?.GetValue<int>() ?? -1,
+                    Summary = json["message"]?.GetValue<string>() ?? "Intercept",
+                };
             case "net":
             default:
                 return new ForensicEvent
@@ -121,6 +137,12 @@ public sealed class ForensicStore
     private string _host = "";
 
     public event Action? Changed;
+
+    /// <summary>
+    /// Breakpoint tertahan: (scope tab, event). UI menampilkan dialog
+    /// jeda dan me-resolve lewat InterceptRuleStore.BuildResolveScript.
+    /// </summary>
+    public event Action<string, ForensicEvent>? PendingBreakpoint;
 
     public IReadOnlyList<ForensicEvent> Events
     {
@@ -174,14 +196,14 @@ public sealed class ForensicStore
 
     /// Rekam satu kejadian dari JSON perekam. Mengembalikan true bila
     /// JSON-nya memang kejadian forensik (mdmForensic: true).
-    public bool RecordFromJson(string json)
+    public bool RecordFromJson(string json, string scope = "")
     {
         try
         {
             var node = JsonNode.Parse(json) as JsonObject;
             if (node == null) return false;
             if (node["mdmForensic"]?.GetValue<bool>() != true) return false;
-            Record(node);
+            Record(node, scope);
             return true;
         }
         catch
@@ -210,17 +232,19 @@ public sealed class ForensicStore
         }
     }
 
-    public void Record(JsonObject json)
+    public void Record(JsonObject json, string scope = "")
     {
+        var ev = ForensicEvent.FromJson(json);
         lock (_lock)
         {
-            _events.Add(ForensicEvent.FromJson(json));
+            _events.Add(ev);
             if (_events.Count > MaxEvents)
             {
                 _events.RemoveRange(0, _events.Count - MaxEvents);
             }
         }
         Changed?.Invoke();
+        if (ev.Kind == "breakpoint") PendingBreakpoint?.Invoke(scope, ev);
     }
 
     public void Clear()
@@ -268,7 +292,7 @@ public sealed class ForensicStore
             ["log"] = new JsonObject
             {
                 ["version"] = "1.2",
-                ["creator"] = new JsonObject { ["name"] = "MDM", ["version"] = "0.6.0" },
+                ["creator"] = new JsonObject { ["name"] = "MDM", ["version"] = "0.7.0" },
                 ["entries"] = entries,
             },
         };
@@ -389,6 +413,134 @@ public sealed class StorageSnapshot
             Session = Pairs(json["session"]),
             Cookies = json["cookies"]?.GetValue<string>() ?? "",
         };
+    }
+}
+
+/// <summary>
+/// Diff dua rekaman (baseline vs saat ini): apa yang muncul dan hilang —
+/// endpoint, token, nama cookie, operasi kripto (port iOS ForensicDiff.compute).
+/// Batas jujur: nama cookie hanya dari header Cookie eksplisit halaman +
+/// set-cookie yang terbaca — cookie HttpOnly/otomatis tidak terlihat dari JS.
+/// </summary>
+public sealed record ForensicDiff(
+    List<string> EndpointsAdded,
+    List<string> EndpointsRemoved,
+    List<string> TokensAdded,
+    List<string> CookiesAdded,
+    List<string> HmacAdded)
+{
+    public bool IsEmpty => EndpointsAdded.Count == 0 && EndpointsRemoved.Count == 0
+        && TokensAdded.Count == 0 && CookiesAdded.Count == 0 && HmacAdded.Count == 0;
+
+    public static ForensicDiff Compute(IReadOnlyList<ForensicEvent> baseline, IReadOnlyList<ForensicEvent> current)
+    {
+        static HashSet<string> Endpoints(IReadOnlyList<ForensicEvent> events)
+        {
+            var set = new HashSet<string>();
+            foreach (var e in events)
+            {
+                if (e.Kind != "net") continue;
+                try
+                {
+                    var uri = new Uri(e.Url);
+                    set.Add((e.Method.Length > 0 ? e.Method.ToUpperInvariant() : "GET") + " " + uri.Host + uri.AbsolutePath);
+                }
+                catch { }
+            }
+            return set;
+        }
+        static HashSet<string> Tokens(IReadOnlyList<ForensicEvent> events)
+        {
+            var set = new HashSet<string>();
+            foreach (var e in events)
+            {
+                if (e.Kind != "jwt") continue;
+                var token = e.Detail["token"]?.GetValue<string>() ?? "";
+                if (token.Length > 0) set.Add("jwt: " + token);
+            }
+            return set;
+        }
+        static HashSet<string> Cookies(IReadOnlyList<ForensicEvent> events)
+        {
+            var set = new HashSet<string>();
+            foreach (var e in events)
+            {
+                if (e.Kind != "net") continue;
+                if (e.Detail["cookieNames"] is JsonArray cn)
+                    foreach (var n in cn) set.Add(n?.GetValue<string>() ?? "");
+                if (e.Detail["setCookieNames"] is JsonArray sc)
+                    foreach (var n in sc) set.Add(n?.GetValue<string>() ?? "");
+            }
+            set.Remove("");
+            return set;
+        }
+        static HashSet<string> Hmacs(IReadOnlyList<ForensicEvent> events)
+        {
+            var set = new HashSet<string>();
+            foreach (var e in events)
+            {
+                if (e.Kind != "crypto") continue;
+                set.Add((e.Detail["op"]?.GetValue<string>() ?? "") + " " + (e.Detail["alg"]?.GetValue<string>() ?? ""));
+            }
+            set.Remove(" ");
+            return set;
+        }
+        var bE = Endpoints(baseline); var cE = Endpoints(current);
+        var bT = Tokens(baseline); var cT = Tokens(current);
+        var bC = Cookies(baseline); var cC = Cookies(current);
+        var bH = Hmacs(baseline); var cH = Hmacs(current);
+        return new ForensicDiff(
+            cE.Except(bE).OrderBy(x => x).ToList(),
+            bE.Except(cE).OrderBy(x => x).ToList(),
+            cT.Except(bT).OrderBy(x => x).ToList(),
+            cC.Except(bC).OrderBy(x => x).ToList(),
+            cH.Except(bH).OrderBy(x => x).ToList());
+    }
+}
+
+/// <summary>
+/// Laporan DRM (port iOS DrmReportBuilder — versi HTML, bukan PDF):
+/// ringkasan event EME, sistem kunci, request lisensi, diagnosis.
+/// Batas jujur: KID/PSSH tidak direkam (perekam tidak mem-parse initData)
+/// — laporan berisi apa yang terekam: event, keySystem, initDataType.
+/// </summary>
+public static class DrmReport
+{
+    public static string BuildHtml(string host, IReadOnlyList<ForensicEvent> events)
+    {
+        var eme = events.Where(e => e.Kind == "eme").ToList();
+        var systems = eme.Select(e => e.Detail["keySystem"]?.GetValue<string>() ?? "")
+            .Where(s => s.Length > 0).Distinct().OrderBy(s => s).ToList();
+        var initTypes = eme.Select(e => e.Detail["initDataType"]?.GetValue<string>() ?? "")
+            .Where(s => s.Length > 0).Distinct().OrderBy(s => s).ToList();
+        var licReqs = events.Count(e => e.Kind == "net"
+            && e.Url.Contains("license", StringComparison.OrdinalIgnoreCase));
+        var diag = new List<string>();
+        if (eme.Count == 0)
+            diag.Add("INFO: Tidak ada event DRM — halaman ini tidak memakai EME/Widevine selama direkam.");
+        if (systems.Count > 0)
+            diag.Add("INFO: Sistem kunci terdeteksi: " + string.Join(", ", systems) + ".");
+        if (licReqs > 0)
+            diag.Add("INFO: " + licReqs + " request ke URL lisensi terdeteksi.");
+        if (eme.Count > 0 && systems.Count == 0)
+            diag.Add("PERINGATAN: Ada event encrypted tapi keySystem tidak terekam.");
+        static string Esc(string s) => s.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;");
+        var sb = new System.Text.StringBuilder();
+        sb.Append("<!doctype html><html><head><meta charset=utf-8><title>Laporan DRM — ").Append(Esc(host)).Append("</title></head><body>");
+        sb.Append("<h1>Laporan DRM — ").Append(Esc(host)).Append("</h1>");
+        sb.Append("<p>Diekspor ").Append(DateTime.Now.ToString("yyyy-MM-dd HH:mm")).Append(" · Mister Download Manager</p>");
+        sb.Append("<h2>Diagnosis</h2><ul>");
+        foreach (var d in diag) sb.Append("<li>").Append(Esc(d)).Append("</li>");
+        sb.Append("</ul><h2>Ringkasan</h2><p>Event DRM: ").Append(eme.Count)
+            .Append(" · request lisensi: ").Append(licReqs)
+            .Append(" · sistem: ").Append(systems.Count > 0 ? Esc(string.Join(", ", systems)) : "—").Append("</p>");
+        if (initTypes.Count > 0)
+            sb.Append("<p>initDataType: ").Append(Esc(string.Join(", ", initTypes))).Append("</p>");
+        sb.Append("<h2>Event DRM (").Append(eme.Count).Append(")</h2>");
+        foreach (var e in eme.OrderBy(e => e.Time))
+            sb.Append("<p>").Append(e.Time.ToString("HH:mm:ss")).Append(" · ").Append(Esc(e.Summary)).Append("</p>");
+        sb.Append("</body></html>");
+        return sb.ToString();
     }
 }
 
