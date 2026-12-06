@@ -175,14 +175,9 @@ class V060Test {
         assertEquals(2, ClipboardLinkWatcher.extractUrls("a https://satu.test/1 b http://dua.test/2.").size)
     }
 
-    // --- Batch 2: TranslateHelper + SiteSettings + ReaderMode ---
-
-    @Test fun translateUrl() {
-        assertEquals(
-            "https://translate.google.com/translate?sl=auto&tl=id&u=https%3A%2F%2Fexample.com%2Fa%3Fx%3D1",
-            TranslateHelper.buildUrl("https://example.com/a?x=1", "id")
-        )
-    }
+    // --- Batch 2: SiteSettings + ReaderMode ---
+    // (TranslateHelper dihapus di Batch F v0.7.0 — proxy diganti terjemah
+    // in-place PageTranslate; tesnya di V070FTest.)
 
     @Test fun siteSettingsPerHost() {
         val store = mutableMapOf<String, SiteSetting>()
