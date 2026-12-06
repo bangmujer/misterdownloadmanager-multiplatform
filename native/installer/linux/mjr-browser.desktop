@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=MJR Browser
+Comment=Browser + downloader: Terabox, MEGA, YouTube, Facebook, Instagram, TikTok, Dropbox, Google Drive dan lainnya
+Exec=mjrbrowser
+Icon=mjr-browser
+Terminal=false
+Type=Application
+Categories=Network;FileTransfer;Utility;
+Keywords=download;downloader;terabox;mega;youtube;browser;
+StartupWMClass=mjrbrowser
