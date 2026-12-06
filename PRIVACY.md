@@ -1,4 +1,4 @@
-# Privacy & Security — Mister Download Manager (multiplatform)
+# Privacy & Security — MJR Browser (multiplatform)
 
 ## What stays on your device
 

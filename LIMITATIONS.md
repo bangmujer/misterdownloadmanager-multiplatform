@@ -1,4 +1,4 @@
-# Limitations — Mister Download Manager (multiplatform) v0.7.0 (native)
+# Limitations — MJR Browser (multiplatform) v0.7.0 (native)
 
 Honest limits. These are platform or architecture constraints, not bugs to report.
 

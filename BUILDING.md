@@ -1,4 +1,4 @@
-# Building — Mister Download Manager (multiplatform, native v0.4.0)
+# Building — MJR Browser (multiplatform, native v0.4.0)
 
 Flutter was removed in v0.4.0 (slice 6). The three apps are native now:
 

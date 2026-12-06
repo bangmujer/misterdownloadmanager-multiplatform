@@ -1,4 +1,25 @@
-# Changelog — Mister Download Manager (multiplatform)
+# Changelog — MJR Browser (multiplatform)
+
+## 0.8.0
+
+### Changed
+- **Rename: Mister Download Manager → MJR Browser** (mengikuti rename iOS v1.2.0; repo GitHub baru `bangmujer/mjr-browser-multiplatform`).
+- **Android**: `applicationId` + package Kotlin → `com.bangmujer.mjrbrowser` (direktori sumber `.../misterdownloadmanager` → `.../mjrbrowser`, semua `package` + `import` diperbarui); label app → MJR Browser; `rootProject.name` → `MJRBrowser`.
+- **Windows**: nama produk/installer → MJR Browser; installer → `MJRBrowser-Windows-Setup.exe`. Inno Setup `AppId` GUID `{{8F3A1C42-7B5D-4E91-A6C2-1D9F4B7E3A05}}` DIPERTAHANKAN — installer baru tetap meng-upgrade instalasi lama. Nama binary ikut berubah: `MJRBrowser.exe` (`AssemblyName` + `MyAppExeName`).
+- **Linux**: nama paket → `mjr-browser`; `.deb` → `MJRBrowser-linux.deb`; desktop file → `mjr-browser.desktop` (`Name=MJR Browser`, `Exec=mjrbrowser`, `Icon=mjr-browser`); ikon → `mjr-browser.png`; path paket `/usr/lib/mjrbrowser`, symlink `/usr/bin/mjrbrowser` (target binary `MJRBrowser`).
+- **Rilis**: aset baru `MJRBrowser.apk`, `MJRBrowser-Windows-Setup.exe`, `MJRBrowser-linux.deb` (workflow + `make-release-body.sh`); nama rilis "MJR Browser v0.8.0" + "MJR Browser latest"; URL repo baru di isi rilis. README kini punya tabel "Rilis per versi" (v0.1.1–v0.7.0 + aturan nama baru).
+- Nama app di semua tempat user-visible: judul jendela + subtitle header desktop, teks Tentang (Windows/Linux/Android), prompt sistem AI ("asisten di dalam MJR Browser"), `appInfo()` agen ("MJR Browser v…"), halaman Remote Control ("MJR Browser — Remote Control"), nama job cetak Android, footer HTML laporan forensik, tombol share Terabox ("Unduh di MJR Browser"), status intercept ("Blocked by MJR Browser"), creator HAR (`"name": "MJRBrowser"`), pesan error restore ("bukan backup MJR Browser").
+- Prefix file backup → `MJRBrowser-Backup-` (mengikuti iOS v1.2.0; format + isi backup tidak berubah).
+- Versi 0.8.0 di semua tempat (file `VERSION`, `versionName` APK, subtitle header desktop, teks Tentang, versi creator HAR, `MdmVersion.Current`, fallback versi Android). Catatan: creator HAR Kotlin ketinggalan bump v0.7.0 (masih 0.6.0) — kini disamakan ke 0.8.0; begitu juga teks Tentang Android.
+
+### Notes
+- **Tidak ada perubahan fitur di v0.8.0 — rename + bump versi saja.** Semua fitur v0.7.0 (Batch A–F) tidak berubah.
+- **Kompatibilitas backup DIPERTAHANKAN**: format backup tidak berubah (envelope magic `MDM1` + AES-GCM per chunk 1 MiB, vault PBKDF2-HMAC-SHA256 100 ribu iterasi, nama file data `mdm-*.json` apa adanya) — **backup v0.7.0 bisa di-restore ke v0.8.0** di ketiga platform.
+- **Android TIDAK upgrade otomatis dari v0.7.0**: `applicationId` berubah → Android menganggapnya app berbeda (install berdampingan, bukan upgrade). Pindahkan data via Backup & Restore (buat `.tgz` di v0.7.0 → restore di v0.8.0), lalu hapus app lama.
+- **Windows upgrade di tempat** (AppId sama; Inno Setup mengingat folder install lama).
+- **Linux**: paket baru `mjr-browser` tidak berkonflik file dengan paket lama `misterdownloadmanager` (path `/usr/lib` + `/usr/bin` berbeda) — keduanya bisa terpasang bersamaan; hapus paket lama dengan `sudo apt remove misterdownloadmanager` setelah pindah.
+- **Data user desktop TIDAK pindah**: folder data (`%APPDATA%\MisterDownloadManager`, `~/.config/MisterDownloadManager`, `Downloads\MisterDownloadManager`, folder `cef-cache` berisi ekstensi + Widevine) SENGAJA dipertahankan namanya supaya setting/unduhan/ekstensi lama langsung terbaca v0.8.0.
+- Verifikasi lokal rename: `dotnet build native/Mdm.sln -c Release` 0 error (6 warning lama); harness C# 245 PASS, 0 FAIL; smoke test Linux lulus (binary `MJRBrowser`, CEF init + first paint + V8); tes unit Android 103 (102 lulus; 1 gagal — TorrentDownloadTest, lingkungan sandbox, sama seperti v0.7.0); APK debug terverifikasi (package `com.bangmujer.mjrbrowser`, versionName 0.8.0, label MJR Browser).
 
 ## 0.7.0
 
@@ -48,7 +69,7 @@
 ## 0.5.0
 
 ### Added
-- Paritas MDM iOS v1.1.20 (tiga fitur): **tabel Unduhan**, **workspace Tools**, dan **sistem tab browser + buka-ulang tab** — di Windows (WPF), Linux (GTK), dan Android (Kotlin).
+- Paritas MJR Browser (iOS) v1.1.20 (tiga fitur): **tabel Unduhan**, **workspace Tools**, dan **sistem tab browser + buka-ulang tab** — di Windows (WPF), Linux (GTK), dan Android (Kotlin).
 - Tabel Unduhan: filter Semua/Aktif/Antre/Jeda/Selesai/Gagal, cari (nama/URL/platform), sortir Terbaru/Terlama/Nama A–Z/Terbesar; baris (ikon status, nama + host•ukuran, % + kecepatan/status, bilah progres); panel detail (Windows/Linux) atau dialog detail (Android, ketuk baris); menu klik-kanan / tahan-lama (Jeda, Mulai/Lanjutkan, Coba lagi, Buka File, Tampilkan di folder, Hapus); tombol Jeda Semua + Lanjutkan Semua. Core baru: `DownloadTableQuery` (filter + cari + sortir, dipakai ketiga platform) dan `DownloadManager.CreatedAt` + `PauseAll()` + `StartAll()` (C#) / `pauseAll()` + `resumeAll()` (Kotlin). Harness C# 31/31 PASS; Kotlin `ParityTest` 11/11 PASS (termasuk round-trip JSON `createdAt` + fallback legacy). Perbedaan jujur vs iOS: multiplatform tidak punya status "Verifying" (Aktif = Downloading saja); "Tampilkan di folder" tidak ada padanannya di Android sehingga tidak ditampilkan.
 - Workspace Tools: sidebar kategori (Semua/Unduhan/Developer/Privasi/Jaringan) + cari + grid kartu (min 220px; 2 kolom di Android). 10 kartu — Unduhan: Video Grabber (→ Browser), Terabox/YouTube/MEGA (→ tab Unduh + fokus kotak Tempel Link), Debrid (pill "N/5 Key", → kolom kunci di Pengaturan); Developer: Log Diagnostik (→ Forensik), Pindai QR; Privasi: AdBlock & Ekstensi (→ Userscript), Kata Sandi; Jaringan: Berbagi Berkas. Hanya tujuan yang benar-benar ada yang ditampilkan (aturan iOS: tanpa placeholder) — Musik (slice 4 parkir), Tambah Torrent (tidak ada UI tambah torrent), Remote Control, API Tester, DevTools, dan Proxy & DNS tidak ada di sini. Footer: "Torrent dan Debrid masih eksperimental."
 - Pengaturan kunci Debrid (5 layanan: Real-Debrid, AllDebrid, Premiumize, TorBox, Mega-Debrid) akhirnya punya UI di ketiga platform — sebelumnya kuncinya hanya ada di data model (`MdmSettings.DebridKeys` / `debridKey()`) tanpa tempat mengisi; pill kartu Debrid menunjukkan jumlah kunci terisi.
