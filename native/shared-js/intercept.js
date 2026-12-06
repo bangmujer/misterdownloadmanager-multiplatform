@@ -134,7 +134,7 @@
         var applied = applyInterceptRule(iRule, url, method, reqHeaders, origBody);
         if (applied.blocked) {
           post({ kind: 'intercept', method: method, url: String(url), status: 403, message: 'Rule ' + iRule.name + ': diblokir' });
-          try { return Promise.resolve(new Response('', { status: 403, statusText: 'Blocked by MDM' })); } catch (e8) { return Promise.reject(new Error('Blocked by MDM intercept rule: ' + iRule.name)); }
+          try { return Promise.resolve(new Response('', { status: 403, statusText: 'Blocked by MJR Browser' })); } catch (e8) { return Promise.reject(new Error('Blocked by MJR Browser intercept rule: ' + iRule.name)); }
         }
         if (applied.changed.length) {
           post({ kind: 'intercept', method: method, url: String(applied.url), status: 0, message: 'Rule ' + iRule.name + ': ' + applied.changed.join(', ') });

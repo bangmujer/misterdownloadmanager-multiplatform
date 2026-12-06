@@ -1,8 +1,8 @@
 # Shared browser JS — MDM native (Windows / Linux / Android)
 
-These scripts are the browser power of MDM iOS, ported verbatim from the
+These scripts are the browser power of MJR Browser (iOS), ported verbatim from the
 Flutter code (`lib/src/browser/*.dart`, which mirrors `Sources/Browser/`
-in `misterdownloadmanager-ios` v1.1.18). They are plain JavaScript, so all
+in `mjr-browser-ios-macos` v1.1.18). They are plain JavaScript, so all
 three native apps inject the SAME files — no per-platform rewrite:
 
 - **Windows (WPF + CefSharp):** inject via `ChromiumWebBrowser` +
