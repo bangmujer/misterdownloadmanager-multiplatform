@@ -5,7 +5,7 @@
 #   make-release-body.sh <tag> <version> <prev_tag|-> <prerelease true|false>
 #
 #   tag         Release tag: v0.2.0 (versioned) or latest (rolling).
-#   version     Version from pubspec.yaml, e.g. 0.2.0.
+#   version     Version from the VERSION file, e.g. 0.4.0.
 #   prev_tag    Previous version tag (v0.1.1) or "-" when there is none.
 #   prerelease  true or false (true when the version contains a hyphen).
 #
@@ -151,7 +151,7 @@ EOF
   echo
   echo "- **Android** 7.0 (API 24) or later — APK includes arm64-v8a, armeabi-v7a, and x86_64 (debug-signed; allow install from unknown sources)"
   echo "- **Windows** 10 or later, 64-bit (x64) — installer is unsigned, SmartScreen may warn"
-  echo "- **Linux** 64-bit (x64), Debian/Ubuntu (.deb), needs GTK 3"
+  echo "- **Linux** 64-bit (x64), Debian/Ubuntu (.deb), needs GTK 3 + CEF system libraries (pulled in automatically by the .deb)"
   echo
   echo "## Installation Notes"
   echo
