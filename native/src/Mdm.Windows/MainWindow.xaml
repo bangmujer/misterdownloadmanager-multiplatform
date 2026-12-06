@@ -57,6 +57,44 @@
         </StatusBar>
       </Grid>
 
+      <!-- Unduh: antrean + progres (Mdm.Core DownloadManager) -->
+      <Grid x:Name="DownloadsPage" Visibility="Collapsed" Margin="16">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Orientation="Horizontal">
+          <TextBlock Text="Unduh" FontSize="20" FontWeight="Bold" />
+          <Button Content="Bersihkan selesai" Click="ClearCompleted_Click" Margin="16,0,0,0" />
+          <TextBlock x:Name="DownloadsSummary" Margin="16,6,0,0" Foreground="Gray" />
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="DownloadsList" />
+        </ScrollViewer>
+      </Grid>
+
+      <!-- Riwayat + File Saya -->
+      <Grid x:Name="HistoryPage" Visibility="Collapsed" Margin="16">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="2*" />
+          <RowDefinition Height="Auto" />
+          <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <StackPanel Grid.Row="0" Orientation="Horizontal">
+          <TextBlock Text="Riwayat" FontSize="20" FontWeight="Bold" />
+          <Button Content="Buka folder unduhan" Click="OpenDownloadFolder_Click" Margin="16,0,0,0" />
+          <Button Content="Hapus riwayat" Click="ClearHistory_Click" Margin="8,0,0,0" />
+        </StackPanel>
+        <ScrollViewer Grid.Row="1" Margin="0,12,0,0" VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="HistoryList" />
+        </ScrollViewer>
+        <TextBlock Grid.Row="2" Text="File Saya" FontSize="16" FontWeight="Bold" Margin="0,12,0,4" />
+        <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
+          <StackPanel x:Name="MyFilesList" />
+        </ScrollViewer>
+      </Grid>
+
       <!-- Halaman lain: placeholder sampai slice berikutnya -->
       <Grid x:Name="OtherPage" Visibility="Collapsed" Margin="16">
         <TextBlock x:Name="OtherTitle" FontSize="20" FontWeight="Bold"
