@@ -22,6 +22,23 @@ public sealed class MdmSettings
     /// Saklar script bawaan (id file JS -> aktif). Kosong = semua aktif.
     public Dictionary<string, bool> BuiltinScripts { get; set; } = new();
 
+    /// <summary>Jadwal unduhan (v0.6.0, port iOS): aktif + jam mulai/selesai "HH:mm" waktu lokal.</summary>
+    public bool SchedulerEnabled { get; set; }
+    public string SchedulerStart { get; set; } = "22:00";
+    public string SchedulerEnd { get; set; } = "06:00";
+    /// <summary>Link clipboard yang sudah pernah ditawarkan (v0.6.0 — masing-masing sekali saja).</summary>
+    public List<string> ClipboardOfferedLinks { get; set; } = new();
+
+    /// <summary>Grup tab browser (v0.6.0, port iOS) + penugasan tabId → groupId.</summary>
+    public List<TabGroup> TabGroups { get; set; } = new();
+    public Dictionary<string, string> TabGroupAssignments { get; set; } = new();
+    /// <summary>Pengaturan per situs (v0.6.0, port iOS): host → setting.</summary>
+    public Dictionary<string, SiteSetting> SiteSettings { get; set; } = new();
+    /// <summary>Bahasa target terjemah halaman (v0.6.0, port iOS; default Indonesia).</summary>
+    public string TranslateTargetLang { get; set; } = "id";
+    /// <summary>Mode agen AI (v0.6.0, port iOS; default mati — alat hanya jalan dengan persetujuan per panggilan).</summary>
+    public bool AiAgentEnabled { get; set; }
+
     public bool IsBuiltinEnabled(string id) =>
         !BuiltinScripts.TryGetValue(id, out var v) || v;
 

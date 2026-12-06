@@ -12,10 +12,12 @@ public enum DlPlatform
 public sealed class Candidate
 {
     public Candidate(string title, string quality, string ext, string url, long size = 0,
-        MegaLink? megaLink = null, bool isMegaEncrypted = false)
+        MegaLink? megaLink = null, bool isMegaEncrypted = false,
+        string? audioUrl = null, bool isVideoOnly = false)
     {
         Title = title; Quality = quality; Ext = ext; Url = url; Size = size;
         MegaLink = megaLink; IsMegaEncrypted = isMegaEncrypted;
+        AudioUrl = audioUrl; IsVideoOnly = isVideoOnly;
     }
     public string Title { get; }
     public string Quality { get; }
@@ -24,6 +26,9 @@ public sealed class Candidate
     public long Size { get; }
     public MegaLink? MegaLink { get; }
     public bool IsMegaEncrypted { get; }
+    /// <summary>URL audio pasangan (v0.6.0: merge video-only + audio).</summary>
+    public string? AudioUrl { get; }
+    public bool IsVideoOnly { get; }
 }
 
 public sealed class ResolveResult
@@ -224,7 +229,8 @@ public static class LinkResolver
             {
                 var list = await new YoutubeClient().CandidatesAsync(finalUrl, token);
                 return new ResolveResult(original, finalUrl, chain, platform,
-                    list.Select(c => new Candidate(c.Title, c.Quality, c.Ext, c.Url, c.Size)).ToList());
+                    list.Select(c => new Candidate(c.Title, c.Quality, c.Ext, c.Url, c.Size,
+                        audioUrl: c.AudioUrl, isVideoOnly: c.IsVideoOnly)).ToList());
             }
             case DlPlatform.Mega:
             {

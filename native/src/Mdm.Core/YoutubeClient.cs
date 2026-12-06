@@ -4,13 +4,17 @@ namespace Mdm.Core;
 
 public sealed class YoutubeCandidate
 {
-    public YoutubeCandidate(string title, string quality, string ext, string url, long size)
-    { Title = title; Quality = quality; Ext = ext; Url = url; Size = size; }
+    public YoutubeCandidate(string title, string quality, string ext, string url, long size,
+        string? audioUrl = null, bool isVideoOnly = false)
+    { Title = title; Quality = quality; Ext = ext; Url = url; Size = size; AudioUrl = audioUrl; IsVideoOnly = isVideoOnly; }
     public string Title { get; }
     public string Quality { get; }
     public string Ext { get; }
     public string Url { get; }
     public long Size { get; }
+    /// <summary>URL audio terbaik untuk dipasangkan (v0.6.0: merge video-only + audio jadi satu MP4).</summary>
+    public string? AudioUrl { get; }
+    public bool IsVideoOnly { get; }
 }
 
 /// <summary>
@@ -51,6 +55,29 @@ public sealed class YoutubeClient
                     audio.Container.Name,
                     audio.Url,
                     audio.Size.Bytes));
+            }
+            // v0.6.0: video-only (kualitas di atas muxed, mis. 1080p+) dipasangkan
+            // dengan audio terbaik — UI mengantre keduanya sebagai merge pair
+            // (DownloadManager.EnqueueMergePair → gabung jadi satu MP4).
+            if (audio != null)
+            {
+                var videoOnly = manifest.GetVideoOnlyStreams()
+                    .Where(s => s.VideoQuality.MaxHeight > 720)
+                    .OrderByDescending(s => s.VideoCodec.Contains("avc1") ? 1 : 0)
+                    .ThenByDescending(s => s.VideoQuality.MaxHeight)
+                    .ThenByDescending(s => s.VideoQuality.Framerate)
+                    .Take(3);
+                foreach (var s in videoOnly)
+                {
+                    outp.Add(new YoutubeCandidate(
+                        video.Title,
+                        $"{s.VideoQuality.Label} (video-only, digabung audio)",
+                        s.Container.Name,
+                        s.Url,
+                        s.Size.Bytes,
+                        audioUrl: audio.Url,
+                        isVideoOnly: true));
+                }
             }
             if (outp.Count == 0) throw new InvalidOperationException("Tidak ada stream yang bisa diunduh.");
             return outp;

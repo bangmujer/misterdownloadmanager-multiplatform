@@ -12,9 +12,12 @@ public enum DownloadSort { Newest, Oldest, Name, Largest }
 public static class DownloadTableQuery
 {
     public static List<DownloadJob> Apply(
-        IEnumerable<DownloadJob> jobs, DownloadFilter filter, string? query, DownloadSort sort)
+        IEnumerable<DownloadJob> jobs, DownloadFilter filter, string? query, DownloadSort sort,
+        DownloadCategory? category = null)
     {
         var list = jobs.ToList();
+        if (category != null)
+            list = list.Where(j => j.Category == category.Value).ToList();
         list = filter switch
         {
             DownloadFilter.Active => list.Where(j => j.Status == DownloadStatus.Downloading).ToList(),

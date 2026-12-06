@@ -27,6 +27,20 @@ public sealed class DownloadJob
     /// <summary>Waktu job dibuat (untuk sortir Terbaru/Terlama, paritas v1.1.20).</summary>
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
+    /// <summary>Kategori dari nama/extensi file (v0.6.0, port iOS).</summary>
+    public DownloadCategory Category =>
+        DownloadCategoryHelper.Classify(string.IsNullOrEmpty(Ext) ? Title : "file." + Ext);
+
+    /// <summary>Checksum yang diharapkan (diisi user, mis. dari Tempel Link); kosong = tidak diverifikasi.</summary>
+    public string? ExpectedChecksum { get; set; }
+    /// <summary>Algoritma checksum: MD5 / SHA1 / SHA256 (default SHA256).</summary>
+    public string ChecksumAlgorithm { get; set; } = "SHA256";
+
+    /// <summary>Id grup merge video+audio (v0.6.0): dua job satu grup digabung jadi satu MP4 saat keduanya selesai.</summary>
+    public string? MergeGroupId { get; set; }
+    /// <summary>Peran dalam merge: "video" atau "audio".</summary>
+    public string? MergeRole { get; set; }
+
     /// <summary>Kecepatan sesaat (byte/detik), dihitung dari jendela 500 ms.</summary>
     public long SpeedBps { get; set; }
 
@@ -60,6 +74,21 @@ public sealed class DownloadManager
     }
 
     public List<DownloadJob> Jobs { get; } = new();
+
+    /// <summary>Jendela jadwal unduhan (v0.6.0, port iOS): di luar jendela, Pump tidak memulai job baru.</summary>
+    public DownloadScheduler Scheduler { get; set; } = new();
+
+    /// <summary>Path sementara yang masih hidup (dipakai TempCleaner supaya data resume tidak terhapus).</summary>
+    public IEnumerable<string?> LiveTempPaths()
+    {
+        List<DownloadJob> jobs;
+        lock (_lock) jobs = Jobs.Where(j => j.Status != DownloadStatus.Completed).ToList();
+        foreach (var job in jobs)
+        {
+            yield return job.FilePath;
+            if (job.FilePath != null) yield return job.FilePath + ".enc";
+        }
+    }
 
     /// <summary>Naik tiap ada perubahan status/progres (dibatasi 250 ms untuk progres).</summary>
     public event Action? JobsChanged;
@@ -223,6 +252,7 @@ public sealed class DownloadManager
 
     private void Pump()
     {
+        if (!Scheduler.IsWithinWindow(DateTime.Now)) return; // v0.6.0: di luar jadwal, antrean menunggu.
         int running;
         DownloadJob? next;
         lock (_lock)
@@ -232,6 +262,68 @@ public sealed class DownloadManager
         }
         if (running >= MaxConcurrent || next == null) return;
         _ = RunAsync(next);
+    }
+
+    /// <summary>
+    /// Enqueue pasangan video-only + audio-only sebagai satu unduhan gabungan (v0.6.0, port iOS:
+    /// trek DASH digabung jadi satu MP4). Kedua job jalan seperti biasa; begitu keduanya selesai,
+    /// TryMergePair menggabungkan + menghapus part + mencatat satu riwayat.
+    /// </summary>
+    public (DownloadJob Video, DownloadJob Audio) EnqueueMergePair(
+        string title, string videoUrl, string audioUrl, string platformLabel = "", string quality = "")
+    {
+        var groupId = Guid.NewGuid().ToString("N");
+        var video = new DownloadJob
+        {
+            Id = DateTime.UtcNow.Ticks.ToString(),
+            Title = title, Url = videoUrl, Ext = "mp4",
+            PlatformLabel = platformLabel, Quality = quality,
+            MergeGroupId = groupId, MergeRole = "video",
+        };
+        var audio = new DownloadJob
+        {
+            Id = (DateTime.UtcNow.Ticks + 1).ToString(),
+            Title = title + " (audio)", Url = audioUrl, Ext = "m4a",
+            PlatformLabel = platformLabel, Quality = quality,
+            MergeGroupId = groupId, MergeRole = "audio",
+        };
+        lock (_lock) { Jobs.Insert(0, audio); Jobs.Insert(0, video); }
+        Save();
+        Notify();
+        Pump();
+        return (video, audio);
+    }
+
+    private async Task TryMergePairAsync(DownloadJob finished)
+    {
+        if (finished.MergeGroupId == null) return;
+        DownloadJob? partner;
+        lock (_lock) partner = Jobs.FirstOrDefault(j =>
+            j.MergeGroupId == finished.MergeGroupId && j.Id != finished.Id);
+        if (partner == null || partner.Status != DownloadStatus.Completed) return;
+        if (finished.FilePath == null || partner.FilePath == null) return;
+        if (!File.Exists(finished.FilePath) || !File.Exists(partner.FilePath)) return;
+        var video = finished.MergeRole == "video" ? finished : partner;
+        var audio = finished.MergeRole == "audio" ? finished : partner;
+        var output = DownloadPaths.UniqueTargetPath(DownloadPaths.SanitizeName(video.Title) + ".mp4");
+        var (ok, error) = await MediaMerger.MergeAsync(video.FilePath!, audio.FilePath!, output);
+        if (!ok)
+        {
+            finished.Error = "Merge gagal: " + error;
+            finished.Status = DownloadStatus.Failed;
+            partner.Error = finished.Error;
+            partner.Status = DownloadStatus.Failed;
+            Save();
+            Notify();
+            return;
+        }
+        TryDelete(video.FilePath!);
+        TryDelete(audio.FilePath!);
+        lock (_lock) { Jobs.Remove(video); Jobs.Remove(audio); }
+        HistoryStore.Add(new HistoryItem(
+            video.Title, video.Url, output, new FileInfo(output).Length, DateTime.Now, video.PlatformLabel));
+        Save();
+        Notify();
     }
 
     private async Task RunAsync(DownloadJob job)
@@ -269,7 +361,7 @@ public sealed class DownloadManager
                 // MEGA (slice 3): minta link langsung + nama asli dari API,
                 // unduh ciphertext, lalu dekripsi AES-128-CTR ke file final.
                 await DownloadMegaAsync(job, progress, cts.Token);
-                if (job.Status == DownloadStatus.Downloading) MarkCompleted(job);
+                await CompleteAndMaybeMergeAsync(job);
                 return;
             }
             job.FilePath ??= TargetPathFor(job);
@@ -280,14 +372,14 @@ public sealed class DownloadManager
                 job.Received = new FileInfo(job.FilePath).Length;
                 if (job.Received >= job.Size)
                 {
-                    MarkCompleted(job);
+                    await CompleteAndMaybeMergeAsync(job);
                     return;
                 }
             }
             // DownloadEngine menangani sendiri server yang berbohong soal Range
             // (probe bilang dukung, segmen dijawab 200): mulai ulang single-connection.
             await _engine.DownloadAsync(job.Url, job.FilePath!, progress, cts.Token);
-            if (job.Status == DownloadStatus.Downloading) MarkCompleted(job);
+            await CompleteAndMaybeMergeAsync(job);
         }
         catch (OperationCanceledException)
         {
@@ -345,10 +437,39 @@ public sealed class DownloadManager
         job.Received = info.Size > 0 ? info.Size : new FileInfo(job.FilePath).Length;
     }
 
+    private async Task CompleteAndMaybeMergeAsync(DownloadJob job)
+    {
+        if (job.Status != DownloadStatus.Downloading) return;
+        MarkCompleted(job);
+        if (job.Status == DownloadStatus.Completed)
+            await TryMergePairAsync(job);
+    }
+
     private void MarkCompleted(DownloadJob job)
     {
         job.Status = DownloadStatus.Completed;
         job.SpeedBps = 0;
+        // v0.6.0: verifikasi checksum bila user mengisinya — gagal = job Failed, bukan selesai.
+        if (!string.IsNullOrWhiteSpace(job.ExpectedChecksum)
+            && job.FilePath != null && File.Exists(job.FilePath))
+        {
+            bool ok;
+            try { ok = ChecksumVerifier.Verify(job.FilePath, job.ChecksumAlgorithm, job.ExpectedChecksum); }
+            catch (Exception ex)
+            {
+                job.Status = DownloadStatus.Failed;
+                job.Error = "Checksum error: " + ex.Message;
+                return;
+            }
+            if (!ok)
+            {
+                job.Status = DownloadStatus.Failed;
+                job.Error = $"Checksum {job.ChecksumAlgorithm} tidak cocok — file mungkin rusak.";
+                return;
+            }
+        }
+        // Bagian merge tidak masuk riwayat sendiri — file gabungannya yang dicatat (TryMergePairAsync).
+        if (job.MergeGroupId != null) return;
         var size = job.Size > 0 ? job.Size : job.Received;
         HistoryStore.Add(new HistoryItem(
             job.Title, job.Url, job.FilePath ?? "", size, DateTime.Now, job.PlatformLabel));
