@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="DevTools"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Console halaman aktif (50 terakhir)"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/consoleView"
+            android:layout_width="match_parent"
+            android:layout_height="220dp"
+            android:editable="false"
+            android:focusable="false"
+            android:gravity="top"
+            android:inputType="textMultiLine"
+            android:fontFamily="monospace" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@+id/replInput"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:hint="1 + 2"
+                android:inputType="text" />
+
+            <Button
+                android:id="@+id/replRunButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="Jalankan" />
+        </LinearLayout>
+
+        <EditText
+            android:id="@+id/replOutput"
+            android:layout_width="match_parent"
+            android:layout_height="80dp"
+            android:editable="false"
+            android:focusable="false"
+            android:gravity="top"
+            android:inputType="textMultiLine"
+            android:fontFamily="monospace" />
+
+        <Button
+            android:id="@+id/clearConsoleButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Bersihkan console" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Elements — tap-to-inspect"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/inspectStartButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Mulai inspect" />
+
+            <Button
+                android:id="@+id/inspectStopButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="Berhenti" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/inspectInfo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Belum ada elemen yang dipilih." />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Network — request fetch/XHR (100 terakhir)"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:id="@+id/networkList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <EditText
+            android:id="@+id/networkDetail"
+            android:layout_width="match_parent"
+            android:layout_height="160dp"
+            android:editable="false"
+            android:focusable="false"
+            android:gravity="top"
+            android:inputType="textMultiLine"
+            android:fontFamily="monospace" />
+
+        <Button
+            android:id="@+id/loadResourcesButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Muat resource timing" />
+
+        <LinearLayout
+            android:id="@+id/resourceList"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="Storage — cookie + local/session"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/loadStorageButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Muat storage" />
+
+            <Button
+                android:id="@+id/clearStorageButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:text="Hapus storage" />
+        </LinearLayout>
+
+        <EditText
+            android:id="@+id/storageView"
+            android:layout_width="match_parent"
+            android:layout_height="200dp"
+            android:editable="false"
+            android:focusable="false"
+            android:gravity="top"
+            android:inputType="textMultiLine"
+            android:fontFamily="monospace" />
+
+        <Button
+            android:id="@+id/loadPageInfoButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="Muat info halaman" />
+
+        <TextView
+            android:id="@+id/pageInfoText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" />
+    </LinearLayout>
+</ScrollView>

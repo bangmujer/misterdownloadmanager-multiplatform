@@ -30,14 +30,35 @@
             android:layout_weight="1"
             android:hint="Cari atau ketik URL"
             android:inputType="textUri"
-            android:imeOptions="actionGo"
-            android:text="https://www.google.com" />
+            android:imeOptions="actionGo" />
 
         <Button
             android:id="@+id/goButton"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="Buka" />
+
+        <!-- v0.7.0: favorit, daftar bacaan, cetak -->
+        <Button
+            android:id="@+id/bookmarkButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="☆"
+            android:contentDescription="Simpan halaman ini ke favorit" />
+
+        <Button
+            android:id="@+id/readingListButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="📚"
+            android:contentDescription="Daftar bacaan" />
+
+        <Button
+            android:id="@+id/printButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="🖨"
+            android:contentDescription="Cetak halaman ini" />
 
         <Button
             android:id="@+id/downloadButton"
@@ -149,5 +170,21 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1" />
+
+    <!-- v0.7.0: halaman awal native (port iOS StartPageView) — tampil saat tab halaman awal -->
+    <ScrollView
+        android:id="@+id/startPageScroll"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/startPageContent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp" />
+    </ScrollView>
 
 </LinearLayout>
